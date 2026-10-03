@@ -63,7 +63,7 @@ Usa la copia diaria más nueva de la base (`P:\backups`), copiada otra vez con l
 
 El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en server1: https://papafield.jugauna.com) reparte los instaladores, lleva la lista de instalaciones con su versión y junta los errores.
 
-- En **Configuración → Actualizaciones** se ingresa una vez con el usuario del portal. Después, **Buscar actualización** baja la versión nueva, verifica su SHA-256 y la instala: la app se cierra, se cambia la carpeta del programa (con vuelta atrás si algo falla) y se vuelve a abrir.
+- En **Configuración → Actualizaciones** se ingresa una vez con el usuario del portal. Después, **Buscar actualización** baja el instalador nuevo, verifica su SHA-256 y lo corre en silencio: la app se cierra, se actualiza (Inno Setup vuelve atrás solo si algo falla) y se vuelve a abrir.
 - Al abrir, si hay internet, la app avisa en la barra si hay una versión nueva y manda los errores anotados.
 - Los errores inesperados (todo lo que queda en el registro con su traza, incluidos los cálculos de la web) se guardan en `errores-pendientes.jsonl` y se mandan cuando hay conexión, sin rutas del equipo ni datos de proyectos. Se puede apagar en Configuración.
 - `PAPA_FIELD_PORTAL` cambia la dirección del portal (para probar contra uno local).
@@ -74,6 +74,6 @@ El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en ser
 powershell -ExecutionPolicy Bypass -File instalador\construir.ps1
 ```
 
-Con `-SoloConstruir` arma el `.exe` sin instalarlo. Siempre deja también `PapaField-<versión>-windows.zip` en `%LOCALAPPDATA%\Papa Field\paquete`: es el paquete del portal. Con `-Publicar` lo copia a `P:\portal\versiones`, y después se publica en el portal, en Versiones. Para revisar una instalación: `"Papa Field.exe" --autoprueba` (deja `autoprueba.txt` en la carpeta de datos). Si el Control inteligente de aplicaciones de Windows bloquea el `.exe` sin firma, `iniciar.pyw` abre igual. Para repartirlo hace falta un certificado de firma de código.
+Arma `PapaField-<versión>-windows-setup.exe` (Inno Setup 6: `winget install --id JRSoftware.InnoSetup --scope user`) en `%LOCALAPPDATA%\Papa Field\paquete` y lo instala. Se instala para el usuario, sin administrador, y queda en **Configuración → Aplicaciones → Aplicaciones instaladas**, desde donde se desinstala; al desinstalar pregunta si borrar también los proyectos (por defecto no). Con `-SoloConstruir` solo arma el instalador. Con `-Publicar` lo copia a `P:\portal\versiones` para publicarlo en el portal. Para revisar una instalación: `"Papa Field.exe" --autoprueba` (deja `autoprueba.txt` en la carpeta de datos). Si el Control inteligente de aplicaciones de Windows bloquea el `.exe` sin firma, `iniciar.pyw` abre igual. Para repartirlo hace falta un certificado de firma de código.
 
 El cosido necesita Ubuntu-24.04 en WSL con OpenDroneMap: `instalador/preparar-odm.sh`.

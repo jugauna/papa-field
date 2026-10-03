@@ -1,12 +1,13 @@
-﻿# Construye Papa Field y lo instala para el usuario actual: programa, acceso directo y menú Inicio.
-# No pide administrador. Los proyectos quedan en %LOCALAPPDATA%\Papa Field (projects, incoming, reports).
+﻿# Construye Papa Field y su instalador (Inno Setup), y lo instala para el usuario actual.
+# No pide administrador. Queda en Configuración → Aplicaciones → Aplicaciones instaladas, desde donde
+# se desinstala. Los proyectos quedan en %LOCALAPPDATA%\Papa Field (projects, incoming, reports).
 #
 #   .\instalador\construir.ps1                 # construye e instala
-#   .\instalador\construir.ps1 -SoloConstruir  # deja el .exe en %LOCALAPPDATA%\Papa Field\paquete\dist
-#   .\instalador\construir.ps1 -SoloConstruir -Publicar  # además copia el .zip al portal (P:\portal\versiones)
+#   .\instalador\construir.ps1 -SoloConstruir  # deja PapaField-<versión>-windows-setup.exe en %LOCALAPPDATA%\Papa Field\paquete
+#   .\instalador\construir.ps1 -SoloConstruir -Publicar  # además lo copia al portal (P:\portal\versiones)
 #
-# Siempre arma PapaField-<versión>-windows.zip: es lo que publica el portal y lo que instala
-# "Buscar actualización" en cada desktop.
+# El setup.exe es lo que publica el portal: se baja para instalar por primera vez y
+# "Buscar actualización" lo corre en silencio en cada desktop.
 param([switch]$SoloConstruir, [switch]$Publicar, [string]$Versiones = "P:\portal\versiones")
 $ErrorActionPreference = "Stop"
 
@@ -98,47 +99,33 @@ if (-not (Test-Path (Join-Path $compilado "Papa Field.exe"))) {
 }
 Copy-Item (Join-Path $raiz "instalador\papa-field.ico") (Join-Path $compilado "papa-field.ico") -Force
 
-# Paquete para el portal: el contenido de la carpeta del programa, con Papa Field.exe en la raíz.
+# Instalador para el portal y para instalar acá: setup.exe de Inno Setup con la carpeta del programa.
 $version = ([regex]::Match((Get-Content (Join-Path $raiz "src\papa_field\__init__.py") -Raw), '__version__ = "([^"]+)"')).Groups[1].Value
 if (-not $version) { throw "No se encontró la versión en src\papa_field\__init__.py" }
-$zip = Join-Path $paquete "PapaField-$version-windows.zip"
-if (Test-Path $zip) { Remove-Item -Force $zip }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($compilado, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-Write-Host "Paquete: $zip"
+$iscc = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Falta Inno Setup 6. Instalalo con: winget install --id JRSoftware.InnoSetup --scope user" }
+Write-Host "Armando el instalador $version"
+& $iscc /Q "/DVersion=$version" "/DOrigen=$compilado" "/DSalida=$paquete" (Join-Path $raiz "instalador\papa-field.iss")
+if ($LASTEXITCODE -ne 0) { throw "No se pudo armar el instalador (código $LASTEXITCODE)." }
+$setup = Join-Path $paquete "PapaField-$version-windows-setup.exe"
+Write-Host "Instalador: $setup"
 if ($Publicar) {
     if (-not (Test-Path $Versiones)) { throw "No se encuentra la carpeta de versiones del portal: $Versiones" }
-    Copy-Item $zip $Versiones -Force
+    Copy-Item $setup $Versiones -Force
     Write-Host "Copiado a $Versiones. Falta publicarlo en https://papafield.jugauna.com/admin/versiones ($version)."
 }
 
 if ($SoloConstruir) {
-    Write-Host "Listo (sin instalar): $(Join-Path $compilado 'Papa Field.exe')"
+    Write-Host "Listo (sin instalar): $setup"
     exit 0
 }
 
-Write-Host "Instalando en $destino"
-if (Test-Path $destino) { Remove-Item -Recurse -Force $destino }
-New-Item -ItemType Directory -Force -Path $destino | Out-Null
-Copy-Item (Join-Path $compilado "*") $destino -Recurse -Force
-
-$exe = Join-Path $destino "Papa Field.exe"
-$wsh = New-Object -ComObject WScript.Shell
-
-function Install-AccesoDirecto([string]$ruta) {
-    $acceso = $wsh.CreateShortcut($ruta)
-    $acceso.TargetPath = $exe
-    $acceso.WorkingDirectory = $destino
-    $acceso.WindowStyle = 1
-    $acceso.Description = "Papa Field"
-    $acceso.IconLocation = "$exe,0"
-    $acceso.Save()
-    Write-Host "Acceso directo: $ruta"
-}
-
-$escritorio = [Environment]::GetFolderPath("Desktop")
-$programas = [Environment]::GetFolderPath("Programs")
-Install-AccesoDirecto (Join-Path $escritorio "Papa Field.lnk")
-Install-AccesoDirecto (Join-Path $programas "Papa Field.lnk")
-
-Write-Host "Listo: $exe"
+# Instalar acá con el mismo instalador: queda en Aplicaciones instaladas, con acceso directo.
+Write-Host "Instalando"
+$proceso = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=escritorio" -PassThru -Wait
+if ($proceso.ExitCode -ne 0) { throw "El instalador terminó con código $($proceso.ExitCode)." }
+Write-Host "Listo: $(Join-Path $destino 'Papa Field.exe')"

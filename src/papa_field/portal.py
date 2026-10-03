@@ -194,53 +194,32 @@ def puede_instalar() -> bool:
 
 
 SCRIPT = r"""
-$ErrorActionPreference = "Stop"
 $log = "{log}"
 function Anotar($texto) {{ Add-Content -Path $log -Value "$(Get-Date -Format s) $texto" -Encoding utf8 }}
-$destino = "{destino}"
-$nueva = "$destino.nueva"
-$anterior = "$destino.anterior"
-try {{
-    Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue
-    Anotar "Instalando {archivo}"
-    if (Test-Path $nueva) {{ Remove-Item -Recurse -Force $nueva }}
-    Expand-Archive -Path "{archivo}" -DestinationPath $nueva -Force
-    if (-not (Test-Path "$nueva\{exe}")) {{ throw "El paquete no trae {exe}" }}
-    if (Test-Path $anterior) {{ Remove-Item -Recurse -Force $anterior }}
-    for ($i = 0; $i -lt 20; $i++) {{
-        try {{ Rename-Item -Path $destino -NewName (Split-Path $anterior -Leaf); break }}
-        catch {{ Start-Sleep -Milliseconds 500 }}
-    }}
-    if (Test-Path $destino) {{ throw "La versión anterior sigue en uso" }}
-    Rename-Item -Path $nueva -NewName (Split-Path $destino -Leaf)
-    Anotar "Listo"
-    Start-Process -FilePath "$destino\{exe}"
-    Remove-Item -Recurse -Force $anterior -ErrorAction SilentlyContinue
-}} catch {{
-    Anotar "Falló: $_"
-    if (-not (Test-Path $destino) -and (Test-Path $anterior)) {{
-        Rename-Item -Path $anterior -NewName (Split-Path $destino -Leaf)
-    }}
-    Start-Process -FilePath "$destino\{exe}"
-}}
+Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue
+Anotar "Instalando {setup}"
+$proceso = Start-Process -FilePath "{setup}" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/LOG=`"{log_setup}`"" -PassThru -Wait
+Anotar "Instalador terminó con código $($proceso.ExitCode)"
+Start-Process -FilePath "{exe}"
 """
 
 
 def instalar(archivo: Path) -> None:
-    """Deja corriendo un PowerShell que espera a que se cierre la app, cambia la carpeta del
-    programa por la nueva (con vuelta atrás si algo falla) y la vuelve a abrir.
+    """Deja corriendo un PowerShell que espera a que se cierre la app, corre el instalador en
+    silencio (Inno Setup reemplaza el programa y vuelve atrás solo si algo falla) y la abre de nuevo.
     Quien llama tiene que cerrar la app enseguida."""
     if not puede_instalar():
         raise ErrorPortal(f"Esta copia no se instala sola. La versión quedó en {archivo}")
-    destino = Path(sys.executable).resolve().parent
+    if archivo.suffix.lower() != ".exe":
+        raise ErrorPortal(f"El paquete no es un instalador: {archivo.name}")
     script = carpeta_descargas() / "instalar.ps1"
     script.write_text(
         SCRIPT.format(
             log=carpeta_datos() / "actualizacion.log",
-            destino=destino,
+            log_setup=carpeta_descargas() / "instalador.log",
             pid=os.getpid(),
-            archivo=archivo,
-            exe=Path(sys.executable).name,
+            setup=archivo,
+            exe=Path(sys.executable).resolve(),
         ),
         encoding="utf-8-sig",
     )
