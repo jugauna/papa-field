@@ -24,7 +24,7 @@ import numpy as np
 import pycolmap
 import rasterio
 from pyproj import Transformer
-from rasterio.enums import Resampling
+from rasterio.enums import ColorInterp, Resampling
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 
@@ -181,32 +181,236 @@ def altura(suelo, geo, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
 # --- ortomosaico ---------------------------------------------------------------------------
 
 
-def ortomosaico(rec, fotos: Path, suelo, geo, origen, epsg: int, res: float, salida: Path, reloj: Reloj) -> None:
+def proyectar(rec, imagen, mundo: np.ndarray, margen: float = 0.0):
+    """Puntos del mundo (N, 3) → píxeles de la foto (N, 2) y si caen adentro de la foto."""
+    camara = rec.cameras[imagen.camera_id]
+    pose = cam_desde_mundo(imagen)
+    enc = (pose.rotation.matrix() @ mundo.T).T + pose.translation
+    delante = enc[:, 2] > 0
+    pix = np.full((len(enc), 2), -1.0)
+    if delante.any():
+        pix[delante] = camara.img_from_cam(enc[delante])
+    mx, my = camara.width * margen, camara.height * margen
+    dentro = (
+        delante
+        & (pix[:, 0] >= mx)
+        & (pix[:, 1] >= my)
+        & (pix[:, 0] < camara.width - 1 - mx)
+        & (pix[:, 1] < camara.height - 1 - my)
+    )
+    return pix, dentro
+
+
+def repartir(rec, imagenes, suelo, geo, caja, gruesa: float, reloj: Reloj):
+    """Cada lugar va a la foto más vertical **entre las que lo ven**: así no quedan huecos en los
+    bordes. Lo que ninguna foto ve queda en -1 (transparente). Devuelve también, por foto, los
+    lugares que ve y dónde caen en la foto (para igualar el brillo)."""
+    x0, y0, x1, y1 = caja
+    ga, gh = int(math.ceil((x1 - x0) / gruesa)), int(math.ceil((y1 - y0) / gruesa))
+    mejor = np.full((gh, ga), np.inf, np.float32)
+    asignada = np.full((gh, ga), -1, np.int16)
+    suelo_medio = float(np.median(suelo))
+    vistas: list[tuple[np.ndarray, np.ndarray]] = []
+    for indice, imagen in enumerate(imagenes):
+        camara = rec.cameras[imagen.camera_id]
+        centro = imagen.projection_center()
+        altura_vuelo = max(10.0, centro[2] - suelo_medio)
+        radio = 1.3 * altura_vuelo * max(camara.width, camara.height) / (2 * camara.focal_length_x)
+        c0 = max(0, int((centro[0] - radio - x0) / gruesa))
+        c1 = min(ga, int((centro[0] + radio - x0) / gruesa) + 1)
+        f0 = max(0, int((y1 - (centro[1] + radio)) / gruesa))
+        f1 = min(gh, int((y1 - (centro[1] - radio)) / gruesa) + 1)
+        if c0 >= c1 or f0 >= f1:
+            vistas.append((np.empty(0, np.int64), np.empty((0, 2))))
+            continue
+        xs = x0 + (np.arange(c0, c1) + 0.5) * gruesa
+        ys = y1 - (np.arange(f0, f1) + 0.5) * gruesa
+        mx, my = np.meshgrid(xs, ys)
+        mz = altura(suelo, geo, mx, my)
+        pix, dentro = proyectar(rec, imagen, np.stack([mx.ravel(), my.ravel(), mz.ravel()], axis=1), margen=0.01)
+        dentro = dentro.reshape(mx.shape)
+        d = ((mx - centro[0]) ** 2 + (my - centro[1]) ** 2).astype(np.float32)
+        ventana_mejor = mejor[f0:f1, c0:c1]
+        ventana_asignada = asignada[f0:f1, c0:c1]
+        # Solo vista casi vertical: más de ~35° de costado deforma y deja bordes serruchados.
+        dentro &= d < (0.7 * altura_vuelo) ** 2
+        gana = dentro & (d < ventana_mejor)
+        ventana_mejor[gana] = d[gana]
+        ventana_asignada[gana] = indice
+        filas, cols = np.nonzero(dentro)
+        vistas.append(((filas + f0) * ga + (cols + c0), pix.reshape(mx.shape + (2,))[dentro]))
+    sin_foto = (asignada < 0).mean() * 100
+    reloj.etapa(f"reparto entre fotos que ven cada lugar (grilla {ga}x{gh}, sin foto: {sin_foto:.0f} %)")
+    return asignada, vistas, (ga, gh)
+
+
+def viñeteo(fotos: Path, imagenes, reloj: Reloj) -> np.ndarray:
+    """Cuánto oscurece la lente hacia las esquinas: el promedio de todas las fotos, suavizado.
+    El suelo cambia de foto a foto y se compensa; lo que queda es la caída de la lente."""
+    suma = None
+    for imagen in imagenes:
+        chica = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_REDUCED_COLOR_8).astype(np.float32)
+        suma = chica if suma is None else suma + chica
+    promedio = cv2.GaussianBlur(suma / len(imagenes), (0, 0), sigmaX=suma.shape[1] / 20)
+    alto, ancho = promedio.shape[:2]
+    centro = promedio[alto * 2 // 5 : alto * 3 // 5, ancho * 2 // 5 : ancho * 3 // 5].mean(axis=(0, 1))
+    plano = np.clip(promedio / centro, 0.4, 1.2)
+    reloj.etapa(f"viñeteo de la lente (esquinas al {plano[:alto // 10, :ancho // 10].mean() * 100:.0f} % del centro)")
+    return plano  # BGR, a 1/8 de la foto
+
+
+def igualar_brillo(fotos: Path, imagenes, vistas, reloj: Reloj, plano: np.ndarray, paso: int = 4) -> np.ndarray:
+    """Ganancia por foto y por canal para que las fotos coincidan donde se superponen
+    (mínimos cuadrados sobre el logaritmo de los colores, tirando suavemente hacia 1)."""
+    muestras: dict[int, list[tuple[int, np.ndarray]]] = {}
+    for indice, imagen in enumerate(imagenes):
+        celdas, pix = vistas[indice]
+        if len(celdas) == 0:
+            continue
+        elegidas = celdas % paso == 0  # una de cada `paso` celdas, la misma para todas las fotos
+        celdas, pix = celdas[elegidas], pix[elegidas]
+        chica = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_REDUCED_COLOR_8)
+        chica = cv2.blur(chica, (5, 5)).astype(np.float32) / cv2.resize(plano, (chica.shape[1], chica.shape[0]))
+        u = np.clip((pix[:, 0] / 8).astype(int), 0, chica.shape[1] - 1)
+        v = np.clip((pix[:, 1] / 8).astype(int), 0, chica.shape[0] - 1)
+        colores = chica[v, u][:, ::-1] + 1.0  # BGR → RGB, sin ceros para el logaritmo
+        for celda, color in zip(celdas.tolist(), np.log(colores)):
+            muestras.setdefault(celda, []).append((indice, color))
+    pares: dict[tuple[int, int], list] = {}
+    for lista in muestras.values():
+        for i in range(len(lista)):
+            for j in range(i + 1, len(lista)):
+                (a, ca), (b, cb) = lista[i], lista[j]
+                if a > b:
+                    (a, ca), (b, cb) = (b, cb), (a, ca)
+                acumulado = pares.setdefault((a, b), [np.zeros(3), 0])
+                acumulado[0] += ca - cb
+                acumulado[1] += 1
+    n = len(imagenes)
+    filas, valores, pesos = [], [], []
+    for (a, b), (suma, cuenta) in pares.items():
+        if cuenta < 20:
+            continue
+        fila = np.zeros(n)
+        fila[a], fila[b] = 1.0, -1.0
+        filas.append(fila)
+        # g_a · c_a = g_b · c_b  →  log g_a − log g_b = log c_b − log c_a = −(suma / cuenta)
+        valores.append(-suma / cuenta)
+        pesos.append(math.sqrt(cuenta))
+    if not filas:
+        return np.ones((n, 3))
+    pesos = np.array(pesos)
+    previo = math.sqrt(pesos.mean()) * 1.0  # tira hacia 1: que no se acumule de foto en foto
+    A = np.vstack([np.array(filas) * pesos[:, None], np.eye(n) * previo])
+    B = np.vstack([np.array(valores) * pesos[:, None], np.zeros((n, 3))])
+    log_ganancia, *_ = np.linalg.lstsq(A, B, rcond=None)
+    ganancia = np.clip(np.exp(log_ganancia), 0.7, 1.4)
+    reloj.etapa(f"brillo igualado ({len(filas)} pares de fotos; ganancias {ganancia.min():.2f} a {ganancia.max():.2f})")
+    return ganancia
+
+
+def pintar_fundido(rec, fotos: Path, imagenes, asignada, vistas, ganancia, plano, suelo, geo, caja, gruesa, res, perfil, salida: Path, trabajo: Path, reloj: Reloj, fundido_m: float = 3.0) -> None:
+    """Cada foto pinta su zona con peso 1 y sigue fundido_m metros dentro de las vecinas con un
+    peso que baja hasta 0: las costuras quedan como transiciones suaves y no como cortes."""
+    x0, y0, x1, y1 = caja
+    gh, ga = asignada.shape
+    ancho, alto = perfil["width"], perfil["height"]
+    escala = gruesa / res
+    margen = int(math.ceil(fundido_m / gruesa))
+    suma = np.lib.format.open_memmap(trabajo / "suma.npy", mode="w+", dtype=np.float32, shape=(3, alto, ancho))
+    peso_total = np.lib.format.open_memmap(trabajo / "peso.npy", mode="w+", dtype=np.float32, shape=(alto, ancho))
+    plano_completo = None
+    for indice, imagen in enumerate(imagenes):
+        filas, cols = np.nonzero(asignada == indice)
+        if filas.size == 0:
+            continue
+        # Ventana gruesa: la zona de la foto más el margen de fundido.
+        gf0, gf1 = max(0, filas.min() - margen), min(gh, filas.max() + 1 + margen)
+        gc0, gc1 = max(0, cols.min() - margen), min(ga, cols.max() + 1 + margen)
+        propia = (asignada[gf0:gf1, gc0:gc1] == indice).astype(np.uint8)
+        distancia = cv2.distanceTransform(1 - propia, cv2.DIST_L2, 5) * gruesa  # metros fuera de su zona
+        peso_grueso = np.clip(1.0 - distancia / fundido_m, 0.0, 1.0).astype(np.float32)
+        visibles = np.zeros((gh, ga), bool).ravel()
+        visibles[vistas[indice][0]] = True
+        peso_grueso *= visibles.reshape(gh, ga)[gf0:gf1, gc0:gc1]
+        if not peso_grueso.any():
+            continue
+        c0, c1 = int(gc0 * escala), min(ancho, int(math.ceil(gc1 * escala)))
+        f0, f1 = int(gf0 * escala), min(alto, int(math.ceil(gf1 * escala)))
+        # Peso a resolución final (interpolado) y solo donde vale algo.
+        peso = cv2.resize(peso_grueso, (c1 - c0, f1 - f0), interpolation=cv2.INTER_LINEAR)
+        usar = peso > 0.001
+        if not usar.any():
+            continue
+        xs = x0 + (np.arange(c0, c1) + 0.5) * res
+        ys = y1 - (np.arange(f0, f1) + 0.5) * res
+        mx, my = np.meshgrid(xs, ys)
+        mz = altura(suelo, geo, mx, my)
+        pix, dentro_foto = proyectar(rec, imagen, np.stack([mx[usar], my[usar], mz[usar]], axis=1))
+        foto = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_COLOR)
+        if plano_completo is None or plano_completo.shape[:2] != foto.shape[:2]:
+            plano_completo = cv2.resize(plano, (foto.shape[1], foto.shape[0]), interpolation=cv2.INTER_LINEAR)
+        foto = np.clip(foto.astype(np.float32) / plano_completo, 0, 255)
+        mapa_x = np.full(usar.shape, -1, np.float32)
+        mapa_y = np.full(usar.shape, -1, np.float32)
+        mapa_x[usar], mapa_y[usar] = pix[:, 0] - 0.5, pix[:, 1] - 0.5
+        color = cv2.remap(foto, mapa_x, mapa_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        valido = np.zeros(usar.shape, bool)
+        valido[usar] = dentro_foto
+        w = np.where(valido, peso, 0.0).astype(np.float32)
+        for banda, canal in ((0, 2), (1, 1), (2, 0)):
+            suma[banda, f0:f1, c0:c1] += color[..., canal] * ganancia[indice, banda] * w
+        peso_total[f0:f1, c0:c1] += w
+    reloj.etapa(f"fotos fundidas en las costuras ({fundido_m:.0f} m)")
+
+    with rasterio.open(salida, "w", **perfil) as destino:
+        destino.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+        bloque = 2048
+        for f0 in range(0, alto, bloque):
+            f1 = min(alto, f0 + bloque)
+            w = np.asarray(peso_total[f0:f1])
+            hay = w > 0.01
+            datos = np.zeros((4, f1 - f0, ancho), np.uint8)
+            for banda in range(3):
+                datos[banda][hay] = np.clip(np.asarray(suma[banda, f0:f1])[hay] / w[hay], 0, 255).astype(np.uint8)
+            datos[3][hay] = 255
+            destino.write(datos, window=Window(0, f0, ancho, f1 - f0))
+        reloj.etapa(f"ortomosaico {ancho}x{alto} a {res * 100:.1f} cm")
+        destino.build_overviews([2, 4, 8, 16, 32], Resampling.average)
+        reloj.etapa("pirámides")
+    del suma, peso_total
+    for nombre in ("suma.npy", "peso.npy"):
+        try:
+            (trabajo / nombre).unlink(missing_ok=True)
+        except PermissionError:
+            pass  # Windows lo libera al terminar; se pisa en la próxima corrida
+
+
+def ortomosaico(rec, fotos: Path, suelo, geo, origen, epsg: int, res: float, salida: Path, reloj: Reloj, trabajo: Path, fundir: bool = True) -> None:
     imagenes = sorted(rec.images.values(), key=lambda im: im.name)
-    centros = np.array([im.projection_center() for im in imagenes])
     puntos = np.array([p.xyz for p in rec.points3D.values() if p.track.length() >= 3])
     x0, y0 = puntos[:, 0].min(), puntos[:, 1].min()
     x1, y1 = puntos[:, 0].max(), puntos[:, 1].max()
     ancho, alto = int(math.ceil((x1 - x0) / res)), int(math.ceil((y1 - y0) / res))
-
-    # A qué foto le toca cada lugar: la de centro más cercano (la más vertical), en grilla gruesa.
     gruesa = 0.5
-    ga, gh = int(math.ceil((x1 - x0) / gruesa)), int(math.ceil((y1 - y0) / gruesa))
-    asignada = np.empty((gh, ga), dtype=np.int16)
-    gx = x0 + (np.arange(ga) + 0.5) * gruesa
-    for fila in range(gh):
-        gy = y1 - (fila + 0.5) * gruesa
-        d = (gx[:, None] - centros[None, :, 0]) ** 2 + (gy - centros[None, :, 1]) ** 2
-        asignada[fila] = d.argmin(axis=1)
-    reloj.etapa(f"reparto entre fotos (grilla {ga}x{gh})")
+    asignada, vistas, (ga, gh) = repartir(rec, imagenes, suelo, geo, (x0, y0, x1, y1), gruesa, reloj)
+    plano = viñeteo(fotos, imagenes, reloj)
+    ganancia = igualar_brillo(fotos, imagenes, vistas, reloj, plano)
 
     perfil = dict(
         driver="GTiff", width=ancho, height=alto, count=4, dtype="uint8", crs=f"EPSG:{epsg}",
         transform=from_origin(origen[0] + x0, origen[1] + y1, res, res),
         tiled=True, blockxsize=512, blockysize=512, compress="deflate", photometric="rgb", BIGTIFF="IF_SAFER",
     )
+    if fundir:
+        pintar_fundido(rec, fotos, imagenes, asignada, vistas, ganancia, plano, suelo, geo, (x0, y0, x1, y1), gruesa, res, perfil, salida, trabajo, reloj)
+        return
     escala = gruesa / res
+    plano_completo = None
     with rasterio.open(salida, "w+", **perfil) as destino:
+        # La cuarta banda es transparencia (alfa), como en OpenDroneMap: sin esto la app la toma
+        # como imagen opaca y lo que no tiene foto se ve negro.
+        destino.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
         for indice, imagen in enumerate(imagenes):
             filas, cols = np.nonzero(asignada == indice)
             if filas.size == 0:
@@ -222,22 +426,21 @@ def ortomosaico(rec, fotos: Path, suelo, geo, origen, epsg: int, res: float, sal
             mio = asignada[np.minimum((np.arange(f0, f1) / escala).astype(int), gh - 1)][
                 :, np.minimum((np.arange(c0, c1) / escala).astype(int), ga - 1)
             ] == indice
-            mundo = np.stack([mx[mio], my[mio], mz[mio]], axis=1)
-            pose = cam_desde_mundo(imagen)
-            enc = (pose.rotation.matrix() @ mundo.T).T + pose.translation
-            delante = enc[:, 2] > 0
-            camara = rec.cameras[imagen.camera_id]
-            pix = np.full((len(enc), 2), -1.0)
-            pix[delante] = camara.img_from_cam(enc[delante])
+            pix, dentro_foto = proyectar(rec, imagen, np.stack([mx[mio], my[mio], mz[mio]], axis=1))
             foto = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_COLOR)
+            if plano_completo is None or plano_completo.shape[:2] != foto.shape[:2]:
+                plano_completo = cv2.resize(plano, (foto.shape[1], foto.shape[0]), interpolation=cv2.INTER_LINEAR)
+            foto = np.clip(foto.astype(np.float32) / plano_completo, 0, 255).astype(np.uint8)
             mapa_x = np.full(mio.shape, -1, np.float32)
             mapa_y = np.full(mio.shape, -1, np.float32)
             mapa_x[mio], mapa_y[mio] = pix[:, 0] - 0.5, pix[:, 1] - 0.5
             color = cv2.remap(foto, mapa_x, mapa_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            dentro = mio & (mapa_x >= 0) & (mapa_y >= 0) & (mapa_x < foto.shape[1] - 1) & (mapa_y < foto.shape[0] - 1)
+            dentro = np.zeros(mio.shape, bool)
+            dentro[mio] = dentro_foto
             actual = destino.read(window=ventana)
             for banda, canal in ((0, 2), (1, 1), (2, 0)):
-                actual[banda][dentro] = color[..., canal][dentro]
+                corregido = np.clip(color[..., canal].astype(np.float32) * ganancia[indice, banda], 0, 255)
+                actual[banda][dentro] = corregido.astype(np.uint8)[dentro]
             actual[3][dentro] = 255
             destino.write(actual, window=ventana)
         reloj.etapa(f"ortomosaico {ancho}x{alto} a {res * 100:.1f} cm")
@@ -252,6 +455,7 @@ def main() -> None:
     parser.add_argument("--res", type=float, default=0.0683)
     parser.add_argument("--lado", type=int, default=2000)
     parser.add_argument("--trabajo", type=Path, default=None)
+    parser.add_argument("--sin-fundir", action="store_true", help="cortar las costuras en vez de fundirlas")
     parser.add_argument("--reusar", action="store_true", help="usar la aerotriangulación guardada en trabajo/sfm/0")
     parser.add_argument("--puntos", type=int, default=8000, help="puntos SIFT por foto")
     parser.add_argument("--vecinas", type=int, default=20, help="fotos vecinas (por GPS) con las que se compara cada una")
@@ -273,7 +477,7 @@ def main() -> None:
     print(f"  fotos ubicadas: {rec.num_reg_images()} de {len(nombres)} · puntos: {rec.num_points3D()}", flush=True)
     origen = georreferenciar(rec, posiciones, epsg, reloj)
     suelo, geo = modelar_suelo(rec, 5.0, reloj)
-    ortomosaico(rec, args.fotos, suelo, geo, origen, epsg, args.res, args.salida, reloj)
+    ortomosaico(rec, args.fotos, suelo, geo, origen, epsg, args.res, args.salida, reloj, trabajo, fundir=not args.sin_fundir)
     print(f"Listo en {reloj.total():.0f} s: {args.salida}", flush=True)
 
 
