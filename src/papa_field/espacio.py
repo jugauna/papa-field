@@ -359,6 +359,7 @@ class Espacio:
     def _seccion_vectores(self) -> None:
         """'Lote y zonas' de LayerPanel.tsx: solo los grupos que tienen algo, con la cantidad."""
         ocultas = self.capas_ocultas()
+        self._vars_vectores: list[tk.BooleanVar] = []
         grupos = [
             (clave, nombre, color, sum(1 for z in self.zonas if (z.role or "annotation") == clave))
             for clave, nombre, color in VECTORES
@@ -370,6 +371,9 @@ class Espacio:
         etiqueta(self.izquierda, "LOTE Y ZONAS", fg=TENUE, tam=8).pack(fill="x", padx=12, pady=(10, 2))
         for clave, nombre, color, cantidad in grupos:
             var = tk.BooleanVar(value=clave not in ocultas)
+            # Hay que guardar la variable: si Python la descarta, la casilla se ve destildada
+            # aunque el grupo se esté mostrando.
+            self._vars_vectores.append(var)
             fila = tk.Frame(self.izquierda, bg=PANEL)
             fila.pack(fill="x", padx=10, pady=1)
             tk.Checkbutton(

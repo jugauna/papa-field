@@ -98,6 +98,33 @@ def test_lote_y_zonas_se_apagan_por_grupo(root, lote_con_vari):
     assert "vari_class" in roles() and app.config.get("capas_ocultas") == []
 
 
+def test_casillas_de_lote_y_zonas_muestran_lo_que_se_ve(root, lote_con_vari):
+    import gc
+    import tkinter as tk
+
+    app = _abrir(root, lote_con_vari)
+    app.espacio.generar_zonas()
+    _esperar(root, lambda: not app.ocupado.get() and len(app.espacio.zonas) == 4)
+    gc.collect()  # antes, las variables de estas casillas se perdían y se veían destildadas
+    root.update()
+
+    def casillas(widget):
+        for hijo in widget.winfo_children():
+            if isinstance(hijo, tk.Checkbutton):
+                yield hijo
+            yield from casillas(hijo)
+
+    valores = []
+    for casilla in casillas(app.espacio.izquierda):
+        try:
+            valores.append(bool(root.getvar(str(casilla.cget("variable")))))
+        except tk.TclError:
+            valores.append(False)
+    # Ortomosaico, VARI y TGI prendidos o no, pero "Zonas" está visible y su casilla tildada.
+    assert app.config.get("capas_ocultas") == []
+    assert valores[-2] is True  # Zonas (la última es "Mapa base satelital")
+
+
 def test_fecha_del_vuelo_desde_info(root, lote_con_vari):
     app = _abrir(root, lote_con_vari)
     app.espacio.guardar_fecha_vuelo("2026-09-18 11:02")

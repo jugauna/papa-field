@@ -193,42 +193,104 @@ def puede_instalar() -> bool:
     return getattr(sys, "frozen", False) and sys.platform == "win32"
 
 
+TAREA = "PapaField-actualizar"
 SCRIPT = r"""
 $log = "{log}"
 function Anotar($texto) {{ Add-Content -Path $log -Value "$(Get-Date -Format s) $texto" -Encoding utf8 }}
+Anotar "Arrancó {marca}"
 Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue
 Anotar "Instalando {setup}"
 $proceso = Start-Process -FilePath "{setup}" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/LOG=`"{log_setup}`"" -PassThru -Wait
 Anotar "Instalador terminó con código $($proceso.ExitCode)"
 Start-Process -FilePath "{exe}"
+schtasks /Delete /TN "{tarea}" /F 2>$null | Out-Null
 """
 
 
 def instalar(archivo: Path) -> None:
     """Deja corriendo un PowerShell que espera a que se cierre la app, corre el instalador en
     silencio (Inno Setup reemplaza el programa y vuelve atrás solo si algo falla) y la abre de nuevo.
-    Quien llama tiene que cerrar la app enseguida."""
+
+    La app instalada corre dentro de un "job" de Windows: un hijo común muere cuando ella se
+    cierra, y la actualización no pasaba nunca. El PowerShell se lanza fuera del job (o, si el
+    job no lo permite, con el Programador de tareas) y la app espera a que avise que arrancó.
+    Si no avisa, no hay que cerrar la app: se levanta ErrorPortal con el camino del instalador."""
     if not puede_instalar():
         raise ErrorPortal(f"Esta copia no se instala sola. La versión quedó en {archivo}")
     if archivo.suffix.lower() != ".exe":
         raise ErrorPortal(f"El paquete no es un instalador: {archivo.name}")
+    marca = uuid.uuid4().hex
+    log = carpeta_datos() / "actualizacion.log"
     script = carpeta_descargas() / "instalar.ps1"
     script.write_text(
         SCRIPT.format(
-            log=carpeta_datos() / "actualizacion.log",
+            log=log,
             log_setup=carpeta_descargas() / "instalador.log",
+            marca=marca,
             pid=os.getpid(),
             setup=archivo,
             exe=Path(sys.executable).resolve(),
+            tarea=TAREA,
         ),
         encoding="utf-8-sig",
     )
-    banderas = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script)],
-        creationflags=banderas,
-        close_fds=True,
+    comando = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script)]
+    if not (_lanzar_fuera_del_job(comando) and _arranco(log, marca)):
+        _lanzar_con_programador(comando)
+        if not _arranco(log, marca):
+            raise ErrorPortal(f"No se pudo empezar la instalación. Cerrá Papa Field y abrí el instalador: {archivo}")
+
+
+def _lanzar_fuera_del_job(comando: list[str]) -> bool:
+    banderas = (
+        subprocess.DETACHED_PROCESS
+        | subprocess.CREATE_NEW_PROCESS_GROUP
+        | subprocess.CREATE_NO_WINDOW
+        | subprocess.CREATE_BREAKAWAY_FROM_JOB
     )
+    try:
+        proceso = subprocess.Popen(comando, creationflags=banderas, close_fds=True)
+    except OSError:
+        return False  # el job no deja que los hijos salgan
+    if _en_job(proceso):
+        proceso.kill()
+        return False
+    return True
+
+
+def _en_job(proceso: subprocess.Popen) -> bool:
+    import ctypes
+
+    resultado = ctypes.c_int(0)
+    manija = ctypes.c_void_p(int(proceso._handle))  # noqa: SLF001
+    if not ctypes.windll.kernel32.IsProcessInJob(manija, None, ctypes.byref(resultado)):
+        return True  # sin poder saberlo, mejor ir por el Programador de tareas
+    return bool(resultado.value)
+
+
+def _lanzar_con_programador(comando: list[str]) -> None:
+    """El Programador de tareas corre el PowerShell aparte, sin relación con este proceso."""
+    accion = subprocess.list2cmdline(comando)
+    sin_ventana = subprocess.CREATE_NO_WINDOW
+    for orden in (
+        ["schtasks", "/Create", "/TN", TAREA, "/TR", accion, "/SC", "ONCE", "/ST", "00:00", "/F"],
+        ["schtasks", "/Run", "/TN", TAREA],
+    ):
+        subprocess.run(orden, capture_output=True, timeout=30, creationflags=sin_ventana)
+
+
+def _arranco(log: Path, marca: str, limite: float = 15.0) -> bool:
+    import time
+
+    fin = time.monotonic() + limite
+    while time.monotonic() < fin:
+        try:
+            if marca in log.read_text(encoding="utf-8-sig", errors="replace"):
+                return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
 
 
 # --- errores -------------------------------------------------------------------------------
