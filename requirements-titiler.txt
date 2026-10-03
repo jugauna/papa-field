@@ -1,0 +1,10 @@
+titiler.core==0.18.5
+rio-tiler==6.8.0
+morecantile==5.4.2
+color-operations==0.4.0
+geojson-pydantic>=1.0,<2.0
+jinja2
+# 2.10.2: las versiones nuevas de numexpr las bloquea el Control inteligente de aplicaciones de Windows.
+numexpr==2.10.2
+cachetools
+pystac>=1.9,<2

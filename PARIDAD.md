@@ -1,0 +1,62 @@
+# Paridad con Papa Analytics (web)
+
+La web (`papa-analytics`) es la referencia. Papa Field es su versión de escritorio: el mismo backend, en una sola computadora y sin servidor.
+
+**Web en uso:** submódulo `web/` en `6e09271` (2026-10-03, Depósito con carpetas a la izquierda y archivos a la derecha).
+
+## Cómo está armada
+
+| Pieza | De dónde sale |
+|---|---|
+| Cálculo, reglas y API | `web/backend/app` **tal cual** (submódulo de git). La desktop no copia ni porta lógica: llama a las funciones de los endpoints en el mismo proceso (`src/papa_field/api.py`), sin HTTP. |
+| Base de datos | `papa.db` en la carpeta local, con el esquema de las migraciones de Alembic de la web (`init_db()` al arrancar). Mismas tablas que el servidor. |
+| Configuración | Por entorno, como el servidor: `DATA_DIR` y `DATABASE_URL` apuntan a `%LOCALAPPDATA%\Papa Field`. Las rutas de los rásters salen de `settings.projects_dir`. |
+| Cálculos largos | `services/background.py` y la tabla `tasks`. La ventana consulta la tarea como el frontend. |
+| Errores para la persona | `HTTPException` y `app.core.errors.UserError`, mostrados tal cual. |
+| Vistas previas del informe | TiTiler 0.18.5 local (la versión del servidor) en `127.0.0.1`. Lee los COG del disco con `path_dependency`. |
+| Ventana | Propia (Tkinter). Sigue `ProjectWorkspace.tsx`, `LayerPanel`, `inspector/*Tab.tsx` y `CultivoPanel`. Es lo único que se porta a mano. |
+| Mapa | Propio (`render.py`, `visor.py`): Web Mercator, los parámetros de capa de `layers.extra_qs` y la base ESRI hasta zoom 18. |
+
+## Matriz por caso de uso
+
+| CU | Estado | Nota |
+|---|---|---|
+| CU-01 Ingreso, CU-02 Roles, CU-03 Accesos | No aplica | Monousuario. La desktop llama a la API como editor. |
+| CU-04 Proyecto y mapa | Igual | Incluye la fecha del vuelo cargada a mano en Info (hora argentina) y "Lote y zonas" en Capas: lote, zonas, exclusiones, "Sigue verde", anotaciones y puntos de muestreo, cada uno con su cantidad. Las elecciones y el mapa satelital quedan guardados en la configuración de la desktop (en la web, en el navegador). |
+| CU-05 Lote | Igual | Polígono, rectángulo y círculo geodésico; borde automático; KML/GeoJSON. |
+| CU-06 Índices y lecturas | Igual | Salvo la ecualización (ver abajo). |
+| CU-07 Informe | Igual | Mismo `informe.py`, con TiTiler local. Página de Cultivo y puntos de muestreo. |
+| CU-08 Depósito | Igual | Mismo endpoint de subida y la misma pantalla: card "Nueva carpeta" y "Carpetas" a la izquierda, archivos de la elegida a la derecha. Se elige una carpeta de la computadora y se sube archivo por archivo. |
+| CU-09 Cosido | Igual en resultado | ODM local en WSL en vez de NodeODM. Presets de `job_options`, trabajo en `odm_jobs`, ingesta como `odm_worker`. |
+| CU-10 Cultivo | Igual | Margen, exclusiones, canopia, curva del lote, diferencia, desecación, dosis con precio y Shapefile. |
+| CU-11 Muestreo | Igual, con protección | El endpoint de la web corre en otro proceso con un tope de 3 minutos. |
+
+## Diferencias a propósito
+
+- **Sin login ni roles**: la desktop la usa una persona.
+- **Muestreo en un proceso aparte con tope de tiempo**: mismos puntos, pero si no termina se corta (ver abajo).
+- **Ecualización del histograma**: la desktop colorea en forma continua según la distribución; la web probablemente deja casi todo transparente (ver abajo).
+- **Extras**: "Ver avance del cosido", Configuración (organización y contacto del informe, mapa satelital) y `--autoprueba`.
+
+## Falta en la desktop
+
+- Cancelar un cosido en curso y el porcentaje de avance (ODM local no lo informa como NodeODM).
+- Elegir una zona tocándola en el mapa (se elige en Anotaciones).
+
+## Problemas de la web
+
+Abiertos:
+1. **El muestreo se cuelga y llena la memoria con zonas muy salpicadas** (`muestreo.py`, `geom.buffer(-INSET_M)`). Se reproduce con el mosaico de prueba → VARI → Detectar lote → Generar zonas → Muestreo. Pasó los 11 GB de RAM.
+2. **La ecualización del histograma deja casi todo transparente**: `rasterStyle.ts` arma 17 colores y rio-tiler 6.8 (TiTiler 0.18.5) colorea solo esos 17 de 256 valores (probado).
+3. `ProjectOut.field_name` nunca se completa en `_project_out`. Hoy no molesta: el frontend lee el lote de Cultivo.
+
+Corregidos en la web: el interruptor del satelital que no se aplicaba mientras bajaban teselas (`aa71995`, `4f0d3a2`; el mapa de la desktop no lo tenía), las zonas que no aparecían si cargaban antes que el mapa (`230b36b`) y la fecha y el clima tomados de otro vuelo (`42b987f`).
+
+## Actualizar
+
+```
+.venv\Scripts\python.exe scripts\actualizar_web.py            # qué cambió
+.venv\Scripts\python.exe scripts\actualizar_web.py --aplicar  # traerlo, instalar y probar
+```
+
+Con `--aplicar` el script mueve el submódulo y corre los tests de la web y los de la desktop. Las migraciones nuevas las aplica `init_db()` la próxima vez que se abre la app. Hay que portar a mano solo lo que el script lista en "Interfaz a portar". Después se actualiza el commit al principio de este archivo y se commitea el submódulo.

@@ -1,0 +1,69 @@
+# Papa Field
+
+Versión de escritorio de **Papa Analytics**. Mismo análisis de lotes de papa con ortomosaicos de dron: índices VARI, TGI, NDVI y NDRE, lote, zonas, lecturas, cultivo, muestreo, dosis e informe PDF. Corre en una sola computadora con Windows, sin servidor ni login.
+
+El backend **es el de la web**: el repo `papa-analytics` está como submódulo en `web/`, y la desktop llama a su API en el mismo proceso. Ver [PARIDAD.md](PARIDAD.md).
+
+## Estructura
+
+```
+web/                 submódulo papa-analytics (backend/app se usa tal cual)
+src/papa_field/
+  backend.py         configura y arranca el backend de la web (DATA_DIR, DATABASE_URL, Alembic)
+  api.py             los endpoints de la web llamados en el proceso
+  tiler.py           TiTiler local para las vistas previas del informe
+  app.py, espacio.py la ventana (Proyectos, Depósito, espacio de trabajo)
+  visor.py, render.py mapa en Web Mercator
+  cosido.py          OpenDroneMap local en WSL, con los presets y la ingesta de la web
+scripts/             actualizar la web, migrar el formato viejo, traer proyectos del servidor
+tests/
+instalador/          construir.ps1, preparar-odm.sh, icono
+iniciar.pyw          abre la app con el Python del entorno
+```
+
+Los datos quedan en `%LOCALAPPDATA%\Papa Field`, con la forma de `data/` del servidor: `papa.db`, `projects/<id>/` (COG), `incoming/<vuelo>/` (Depósito), `reports/`.
+
+## Entorno
+
+Python 3.11, como el backend:
+
+```
+git submodule update --init
+pymanager install 3.11
+%LOCALAPPDATA%\Python\pythoncore-3.11-64\python.exe -m venv .venv
+.venv\Scripts\python.exe -m pip install -r web\backend\requirements.txt -r requirements.txt -r requirements-dev.txt
+.venv\Scripts\python.exe -m pip install --no-deps -r requirements-titiler.txt
+```
+
+## Usar
+
+```
+.venv\Scripts\pythonw.exe iniciar.pyw
+```
+
+## Traer proyectos de la web
+
+```
+.venv\Scripts\python.exe scripts\importar_de_web.py --servidor --listar
+.venv\Scripts\python.exe scripts\importar_de_web.py "2 RUTA" --servidor
+```
+
+Usa la copia diaria más nueva de la base (`P:\backups`), copiada otra vez con la API de backup de SQLite, y los rásters de `P:\proyectos`. La base de producción nunca se abre en vivo.
+
+## Tests
+
+```
+.venv\Scripts\python.exe -m pytest
+```
+
+`scripts\actualizar_web.py --aplicar` corre además los tests de la web en este entorno.
+
+## Instalar
+
+```
+powershell -ExecutionPolicy Bypass -File instalador\construir.ps1
+```
+
+Con `-SoloConstruir` arma el `.exe` sin instalarlo. Para revisar una instalación: `"Papa Field.exe" --autoprueba` (deja `autoprueba.txt` en la carpeta de datos). Si el Control inteligente de aplicaciones de Windows bloquea el `.exe` sin firma, `iniciar.pyw` abre igual. Para repartirlo hace falta un certificado de firma de código.
+
+El cosido necesita Ubuntu-24.04 en WSL con OpenDroneMap: `instalador/preparar-odm.sh`.

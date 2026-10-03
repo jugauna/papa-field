@@ -1,0 +1,89 @@
+"""Mapa base satelital, el mismo que usa la web (ESRI World Imagery).
+
+Las teselas se guardan en la carpeta de datos para que el lote se siga viendo sin internet.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PIL import Image
+
+from papa_field.rutas import carpeta_datos
+
+URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+ORIGEN = 20037508.342789244
+TAM = 256
+# Como la fuente "esri" de MapCanvas.tsx: hasta 18 y después se estira.
+ZOOM_MAX = 18
+_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="teselas")
+_bloqueo = threading.Lock()
+_fallidas: set[tuple[int, int, int]] = set()
+
+
+def _cache(z: int, x: int, y: int) -> Path:
+    return carpeta_datos() / "teselas" / str(z) / str(x) / f"{y}.jpg"
+
+
+def tesela(z: int, x: int, y: int, bajar: bool) -> Image.Image | None:
+    ruta = _cache(z, x, y)
+    if ruta.is_file():
+        try:
+            return Image.open(ruta).convert("RGB")
+        except OSError:
+            ruta.unlink(missing_ok=True)
+    if not bajar or (z, x, y) in _fallidas:
+        return None
+    pedido = urllib.request.Request(URL.format(z=z, x=x, y=y), headers={"User-Agent": "PapaField"})
+    try:
+        with urllib.request.urlopen(pedido, timeout=10) as respuesta:
+            datos = respuesta.read()
+        imagen = Image.open(io.BytesIO(datos)).convert("RGB")
+    except (OSError, urllib.error.URLError):
+        with _bloqueo:
+            _fallidas.add((z, x, y))
+        return None
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_bytes(datos)
+    return imagen
+
+
+def componer(caja: tuple[float, float, float, float], ancho: int, alto: int, bajar: bool) -> tuple[Image.Image, bool]:
+    """Imagen del mapa base para la caja (Web Mercator). Devuelve también si faltaron teselas."""
+    resolucion = (caja[2] - caja[0]) / max(1, ancho)
+    z = max(0, min(ZOOM_MAX, int(math.ceil(math.log2(2 * ORIGEN / TAM / max(resolucion, 1e-6))))))
+    lado = 2 * ORIGEN / (2**z)
+    x0 = int(math.floor((caja[0] + ORIGEN) / lado))
+    x1 = int(math.floor((caja[2] + ORIGEN) / lado))
+    y0 = int(math.floor((ORIGEN - caja[3]) / lado))
+    y1 = int(math.floor((ORIGEN - caja[1]) / lado))
+    limite = 2**z - 1
+    x0, x1 = max(0, x0), min(limite, x1)
+    y0, y1 = max(0, y0), min(limite, y1)
+    if (x1 - x0 + 1) * (y1 - y0 + 1) > 120:
+        return Image.new("RGB", (ancho, alto), (16, 22, 18)), False
+    lienzo = Image.new("RGB", ((x1 - x0 + 1) * TAM, (y1 - y0 + 1) * TAM), (16, 22, 18))
+    faltan = False
+    pares = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+    if bajar:
+        # Las que faltan se bajan de a varias: de a una, una vista nueva tardaba decenas de segundos.
+        imagenes = list(_POOL.map(lambda par: tesela(z, par[0], par[1], True), pares))
+    else:
+        imagenes = [tesela(z, x, y, False) for x, y in pares]
+    for (x, y), imagen in zip(pares, imagenes):
+        if imagen is None:
+            faltan = True
+            continue
+        lienzo.paste(imagen, ((x - x0) * TAM, (y - y0) * TAM))
+    izquierda = (caja[0] + ORIGEN) / lado * TAM - x0 * TAM
+    arriba = (ORIGEN - caja[3]) / lado * TAM - y0 * TAM
+    derecha = (caja[2] + ORIGEN) / lado * TAM - x0 * TAM
+    abajo = (ORIGEN - caja[1]) / lado * TAM - y0 * TAM
+    recorte = lienzo.resize((ancho, alto), Image.Resampling.BILINEAR, box=(izquierda, arriba, derecha, abajo))
+    return recorte, faltan

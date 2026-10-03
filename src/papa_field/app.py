@@ -1,0 +1,718 @@
+"""Ventana principal de Papa Field, la versión de escritorio de Papa Analytics."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox
+
+import papa_field
+from papa_field import api, backend, configuracion, cosido
+from papa_field.rutas import carpeta_datos, ruta_icono
+from papa_field.widgets import (
+    AVISO,
+    BLANCO,
+    BORDE,
+    FONDO,
+    FUENTE,
+    PANEL,
+    PELIGRO,
+    SUAVE,
+    TARJETA,
+    TENUE,
+    TEXTO,
+    VERDE,
+    Desplazable,
+    boton,
+    centrar,
+    confirmar_borrado,
+    dialogo,
+    entrada,
+    estilo_ttk,
+    etiqueta,
+    nota,
+    pedir_texto,
+)
+
+
+def main() -> None:
+    _preparar_windows()
+    _configurar_registro()
+    # Como el lifespan del backend: esquema con Alembic y tareas cortadas marcadas como fallidas.
+    backend.iniciar()
+    root = tk.Tk()
+    Aplicacion(root)
+    root.mainloop()
+
+
+class Aplicacion:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.config = configuracion.leer()
+        self.estado = tk.StringVar(value="")
+        self.ocupado = tk.StringVar(value="")
+        self.error = tk.StringVar(value="")
+        self.espacio = None
+        self.project_abierto = None
+        self.vuelo_elegido: str | None = None
+        self._resultados: queue.Queue = queue.Queue()
+        self._vigilando = False
+
+        root.title("Papa Field")
+        root.configure(bg=FONDO)
+        root.option_add("*Font", f"{{{FUENTE}}} 9")
+        root.report_callback_exception = self._error_inesperado
+        estilo_ttk(root)
+        icono = ruta_icono()
+        if icono is not None:
+            try:
+                root.iconbitmap(str(icono))
+            except tk.TclError:
+                logging.exception("No se pudo cargar el icono")
+        root.bind("<Control-n>", lambda _e: self.nuevo_proyecto())
+        self._armar()
+        self._ubicar()
+        root.after(60, self._atender)
+        root.protocol("WM_DELETE_WINDOW", self._cerrar)
+
+        ultimo = self.config.get("ultimo_proyecto_id")
+        if ultimo:
+            self.abrir_proyecto(ultimo, avisar=False)
+        else:
+            self.ver_proyectos()
+        self.vigilar_cosidos()
+
+    # --- marco --------------------------------------------------------------------------
+
+    def _armar(self) -> None:
+        self.root.grid_rowconfigure(1, weight=1)
+        self.root.grid_columnconfigure(0, weight=1)
+        barra = tk.Frame(self.root, bg="#0a0a0b", height=50)
+        barra.grid(row=0, column=0, sticky="ew")
+        barra.grid_propagate(False)
+        barra.grid_columnconfigure(1, weight=1)
+        marca = tk.Frame(barra, bg="#0a0a0b")
+        marca.grid(row=0, column=0, sticky="w", padx=16, pady=10)
+        logo = tk.Canvas(marca, width=24, height=24, bg="#0a0a0b", highlightthickness=0)
+        logo.create_rectangle(0, 0, 24, 24, fill=VERDE, outline="")
+        logo.create_text(12, 12, text="P", fill=BLANCO, font=(FUENTE, 11, "bold"))
+        logo.pack(side="left")
+        etiqueta(marca, "Papa Field", fg=TEXTO, bg="#0a0a0b", tam=12, negrita=True).pack(side="left", padx=8)
+        nav = tk.Frame(barra, bg="#0a0a0b")
+        nav.grid(row=0, column=1)
+        self._nav = {}
+        for clave, texto, comando in (("proyectos", "Proyectos", self.ver_proyectos), ("deposito", "Depósito", self.ver_deposito)):
+            lbl = tk.Label(nav, text=texto, bg="#0a0a0b", fg=SUAVE, padx=14, pady=14, cursor="hand2", font=(FUENTE, 10))
+            lbl.pack(side="left")
+            lbl.bind("<Button-1>", lambda _e, c=comando: c())
+            self._nav[clave] = lbl
+        derecha = tk.Frame(barra, bg="#0a0a0b")
+        derecha.grid(row=0, column=2, sticky="e", padx=14)
+        etiqueta(derecha, "", fg=TENUE, bg="#0a0a0b", tam=8, textvariable=self.estado).pack(side="left", padx=10)
+        ajustes = tk.Label(derecha, text="Configuración", bg="#0a0a0b", fg=SUAVE, cursor="hand2", font=(FUENTE, 9))
+        ajustes.pack(side="left")
+        ajustes.bind("<Button-1>", lambda _e: self.dialogo_configuracion())
+        self.cuerpo = tk.Frame(self.root, bg=FONDO)
+        self.cuerpo.grid(row=1, column=0, sticky="nsew")
+        self.cuerpo.grid_rowconfigure(0, weight=1)
+        self.cuerpo.grid_columnconfigure(0, weight=1)
+
+    def _limpiar(self, vista: str) -> None:
+        for clave, lbl in self._nav.items():
+            activa = clave == vista
+            lbl.configure(fg=TEXTO if activa else SUAVE, font=(FUENTE, 10, "bold" if activa else "normal"))
+        for hijo in self.cuerpo.winfo_children():
+            hijo.destroy()
+        self.espacio = None
+        self.error.set("")
+
+    # --- tareas en segundo plano --------------------------------------------------------
+
+    def tarea(self, mensaje: str, funcion, ok=None, error: str = "") -> None:
+        """Corre `funcion` en un hilo. `ok(resultado)` vuelve al hilo de la ventana."""
+        if self.ocupado.get():
+            self.estado.set("Esperá a que termine lo que está corriendo.")
+            return
+        self.ocupado.set(mensaje)
+        self.error.set("")
+
+        def trabajo():
+            try:
+                resultado = funcion()
+            except api.ErrorUsuario as exc:
+                self._resultados.put(("error", str(exc), error))
+                return
+            except Exception as exc:  # noqa: BLE001 - se muestra y se registra
+                logging.exception("Falló: %s", mensaje)
+                self._resultados.put(("error", f"{exc}", error))
+                return
+            self._resultados.put(("ok", resultado, ok))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def tarea_web(self, project_id: str, mensaje: str, inicio, ok=None, error: str = "") -> None:
+        """Un cálculo en segundo plano de la web: el endpoint devuelve la tarea (TaskStartOut) y se
+        consulta GET /projects/{id}/tasks/{task_id} hasta que termina, como hace el frontend."""
+        if self.ocupado.get():
+            self.estado.set("Esperá a que termine lo que está corriendo.")
+            return
+        self.error.set("")
+        try:
+            tarea = inicio()
+        except api.ErrorUsuario as exc:
+            self.error.set(f"{error}: {exc}" if error else str(exc))
+            return
+        comienzo = time.monotonic()
+        self.ocupado.set(mensaje)
+
+        def mirar():
+            try:
+                estado = api.tarea(project_id, tarea.id)
+            except api.ErrorUsuario as exc:
+                self.ocupado.set("")
+                self.error.set(str(exc))
+                return
+            if estado.status == "running":
+                segundos = int(time.monotonic() - comienzo)
+                self.ocupado.set(f"{mensaje} {segundos // 60}:{segundos % 60:02d}" if segundos >= 5 else mensaje)
+                self.root.after(400, mirar)
+                return
+            self.ocupado.set("")
+            if estado.status == "completed":
+                if ok:
+                    ok(estado.result)
+            else:
+                texto = estado.message or "Falló el cálculo"
+                self.error.set(f"{error}: {texto}" if error else texto)
+
+        self.root.after(400, mirar)
+
+    def en_ventana(self, funcion) -> None:
+        """Desde un hilo: la función corre después en el hilo de la ventana (Tkinter no es thread-safe)."""
+        self._resultados.put(("llamar", funcion, None))
+
+    def _atender(self) -> None:
+        try:
+            while True:
+                tipo, valor, extra = self._resultados.get_nowait()
+                if tipo == "llamar":
+                    try:
+                        valor()
+                    except tk.TclError:
+                        pass  # la pantalla que lo pidió ya se cerró
+                    continue
+                self.ocupado.set("")
+                if tipo == "ok":
+                    if extra:
+                        extra(valor)
+                else:
+                    texto = f"{extra}: {valor}" if extra and valor else (valor or extra or "Error")
+                    self.error.set(texto)
+                    if self.espacio is None:
+                        messagebox.showerror("Papa Field", texto, parent=self.root)
+        except queue.Empty:
+            pass
+        self.root.after(60, self._atender)
+
+    def _error_inesperado(self, tipo, valor, rastro) -> None:
+        logging.error("Error en la ventana", exc_info=(tipo, valor, rastro))
+        self.error.set(f"Algo falló: {valor}. Quedó anotado en papa-field.log.")
+        self.ocupado.set("")
+
+    # --- cosido en curso ---------------------------------------------------------------
+
+    def vigilar_cosidos(self) -> None:
+        if self._vigilando:
+            return
+        self._vigilando = True
+        self.root.after(1000, self._revisar_cosidos)
+
+    def _revisar_cosidos(self) -> None:
+        def trabajo():
+            terminados = []
+            seguir = False
+            for project in api.proyectos():
+                estado = cosido.estado(project.id)
+                if estado.get("status") not in {"running", "ingesting"}:
+                    continue
+                if estado.get("status") == "running" and "exit_code" not in estado:
+                    seguir = True
+                    continue
+                if estado.get("status") == "running":
+                    terminados.append((project.id, cosido.revisar(project.id)))
+            self.en_ventana(lambda: self._cosidos_revisados(terminados, seguir))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _cosidos_revisados(self, terminados: list, seguir: bool) -> None:
+        for project_id, estado in terminados:
+            if self.espacio is not None and self.espacio.project.id == project_id:
+                self.espacio.cosido_terminado(estado)
+            else:
+                self.estado.set(estado.get("message") or "Terminó un cosido")
+        if self.espacio is not None:
+            self.espacio.dibujar_capas()
+        if seguir:
+            self.root.after(5000, self._revisar_cosidos)
+        else:
+            self._vigilando = False
+
+    # --- proyectos ------------------------------------------------------------------------
+
+    def ver_proyectos(self) -> None:
+        self._limpiar("proyectos")
+        self.root.title("Papa Field")
+        marco = tk.Frame(self.cuerpo, bg=FONDO)
+        marco.grid(row=0, column=0, sticky="nsew")
+        marco.grid_rowconfigure(1, weight=1)
+        marco.grid_columnconfigure(0, weight=1)
+        cabeza = tk.Frame(marco, bg=FONDO)
+        cabeza.grid(row=0, column=0, sticky="ew", padx=28, pady=(22, 6))
+        etiqueta(cabeza, "Todos los proyectos", fg=TEXTO, bg=FONDO, tam=17, negrita=True).pack(anchor="w")
+        etiqueta(cabeza, "Los lotes quedan en esta computadora, en una base igual a la de la web.", bg=FONDO).pack(anchor="w", pady=(4, 0))
+        lista = Desplazable(marco, bg=FONDO)
+        lista.marco.grid(row=1, column=0, sticky="nsew", padx=20, pady=(8, 16))
+        try:
+            items = api.proyectos()
+        except api.ErrorUsuario as exc:
+            self.error.set(str(exc))
+            items = []
+        for indice, project in enumerate(items):
+            self._tarjeta(lista.interior, project).grid(row=indice // 3, column=indice % 3, padx=8, pady=8, sticky="nsew")
+        nueva = tk.Frame(lista.interior, bg=FONDO, highlightthickness=1, highlightbackground=BORDE, cursor="hand2")
+        texto = etiqueta(nueva, "+  Nuevo proyecto", fg=SUAVE, bg=FONDO, tam=11, anchor="center", cursor="hand2")
+        texto.pack(expand=True, fill="both", pady=40)
+        for widget in (nueva, texto):
+            widget.bind("<Button-1>", lambda _e: self.nuevo_proyecto())
+        posicion = len(items)
+        nueva.grid(row=posicion // 3, column=posicion % 3, padx=8, pady=8, sticky="nsew")
+        for columna in range(3):
+            lista.interior.grid_columnconfigure(columna, weight=1, uniform="tarjetas")
+
+    def _tarjeta(self, padre: tk.Misc, project) -> tk.Frame:
+        tarjeta = tk.Frame(padre, bg=TARJETA, highlightthickness=1, highlightbackground=BORDE, cursor="hand2")
+        cabeza = tk.Frame(tarjeta, bg=TARJETA)
+        cabeza.pack(fill="x", padx=14, pady=(10, 0))
+        etiqueta(cabeza, "▣", fg=VERDE, bg=TARJETA, tam=13).pack(side="left")
+        borrar = etiqueta(cabeza, "Borrar proyecto", fg=TENUE, bg=TARJETA, tam=8, cursor="hand2")
+        borrar.pack(side="right")
+        borrar.bind("<Button-1>", lambda _e, p=project: self._borrar_proyecto(p))
+        nombre = etiqueta(tarjeta, project.name, fg=TEXTO, bg=TARJETA, tam=12, negrita=True, cursor="hand2")
+        nombre.pack(fill="x", padx=14, pady=(10, 0))
+        capas = project.layer_count
+        zonas = project.zone_count
+        detalle_texto = f"{capas} {'capa' if capas == 1 else 'capas'}  ·  {zonas} {'zona' if zonas == 1 else 'zonas'}"
+        detalle = etiqueta(tarjeta, detalle_texto, bg=TARJETA, cursor="hand2")
+        detalle.pack(fill="x", padx=14, pady=(4, 12))
+        if not capas:
+            etiqueta(tarjeta, "A este proyecto le faltan datos", fg=TENUE, bg=TARJETA, tam=8).pack(fill="x", padx=14, pady=(0, 12))
+        for widget in (tarjeta, nombre, detalle):
+            widget.bind("<Button-1>", lambda _e, p=project: self.abrir_proyecto(p.id))
+        return tarjeta
+
+    def nuevo_proyecto(self) -> None:
+        def crear(nombre: str):
+            try:
+                project = api.crear_proyecto(nombre)
+            except api.ErrorUsuario as exc:
+                return str(exc)
+            self.abrir_proyecto(project.id)
+            return None
+
+        pedir_texto(self.root, "Nuevo proyecto", "Nombre del proyecto", crear, "Proyecto sin nombre")
+
+    def _borrar_proyecto(self, project) -> None:
+        def borrar():
+            try:
+                api.borrar_proyecto(project.id)
+            except api.ErrorUsuario as exc:
+                self.error.set(f"No se pudo eliminar: {exc}")
+                return
+            if self.config.get("ultimo_proyecto_id") == project.id:
+                self.guardar_config(ultimo_proyecto_id="")
+            self.ver_proyectos()
+
+        confirmar_borrado(
+            self.root,
+            "Borrar proyecto",
+            "Se borran el proyecto, sus capas y sus zonas de esta computadora. El Depósito no se toca.",
+            project.name,
+            "Escribí el nombre del proyecto para confirmar",
+            "Borrar proyecto",
+            borrar,
+        )
+
+    def abrir_proyecto(self, identificador: str, avisar: bool = True) -> None:
+        """La pantalla abre enseguida con lo básico; el detalle (GET /projects/{id}) llega en segundo plano."""
+        from app.schemas import ProjectDetail
+
+        try:
+            basico = next((p for p in api.proyectos() if p.id == identificador), None)
+        except api.ErrorUsuario as exc:
+            basico, motivo = None, str(exc)
+        else:
+            motivo = "Proyecto no encontrado"
+        if basico is None:
+            logging.warning("No se pudo abrir el proyecto %s: %s", identificador, motivo)
+            if avisar:
+                messagebox.showerror("Papa Field", motivo, parent=self.root)
+            self.ver_proyectos()
+            return
+        project = ProjectDetail(**basico.model_dump(), layers=[])
+        from papa_field.espacio import Espacio
+
+        self._limpiar("")
+        self.guardar_config(ultimo_proyecto_id=project.id)
+        self.project_abierto = project
+        self.root.title(f"Papa Field — {project.name}")
+        self.espacio = Espacio(self, self.cuerpo, project)
+
+    # --- depósito -------------------------------------------------------------------------
+
+    def ver_deposito(self) -> None:
+        """deposito/page.tsx: carpetas a la izquierda (con la card Nueva carpeta) y los archivos de la elegida a la derecha."""
+        self._limpiar("deposito")
+        self.root.title("Papa Field — Depósito")
+        marco = tk.Frame(self.cuerpo, bg=FONDO)
+        marco.grid(row=0, column=0, sticky="nsew", padx=28, pady=20)
+        marco.grid_columnconfigure(0, weight=1)
+        marco.grid_rowconfigure(2, weight=1)
+        etiqueta(marco, "Depósito", fg=TEXTO, bg=FONDO, tam=17, negrita=True).grid(row=0, column=0, sticky="w")
+        etiqueta(
+            marco,
+            "Creá una carpeta con fecha y lote, después agregá las fotos del vuelo. Se aceptan JPEG, TIFF, PNG y los "
+            "archivos .mrk, .txt, .json y .csv del dron, hasta 90 MB por archivo. Si se corta, al repetir saltea las que ya están.",
+            bg=FONDO,
+            wraplength=900,
+        ).grid(row=1, column=0, sticky="w", pady=(4, 12))
+
+        cuerpo = tk.Frame(marco, bg=FONDO)
+        cuerpo.grid(row=2, column=0, sticky="nsew")
+        cuerpo.grid_columnconfigure(0, minsize=290)
+        cuerpo.grid_columnconfigure(1, weight=1)
+        cuerpo.grid_rowconfigure(0, weight=1)
+        izquierda = tk.Frame(cuerpo, bg=FONDO, width=290)
+        izquierda.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        izquierda.grid_columnconfigure(0, weight=1)
+        izquierda.grid_rowconfigure(1, weight=1)
+        self._nueva_carpeta(izquierda)
+
+        vuelos = api.vuelos()
+        nombres = [v["name"] for v in vuelos]
+        if self.vuelo_elegido not in nombres:
+            self.vuelo_elegido = nombres[0] if nombres else None
+        carpetas = tk.Frame(izquierda, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
+        carpetas.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        etiqueta(carpetas, "CARPETAS", fg=TENUE, tam=8).pack(fill="x", padx=12, pady=(8, 6))
+        tk.Frame(carpetas, bg=BORDE, height=1).pack(fill="x")
+        lista = Desplazable(carpetas)
+        lista.marco.pack(fill="both", expand=True, padx=6, pady=6)
+        if not vuelos:
+            etiqueta(lista.interior, "Todavía no hay vuelos en el Depósito.").pack(anchor="w", padx=6, pady=8)
+        for vuelo in vuelos:
+            self._fila_vuelo(lista.interior, vuelo)
+        elegido = next((v for v in vuelos if v["name"] == self.vuelo_elegido), None)
+        self._detalle_vuelo(cuerpo, elegido)
+
+    def _nueva_carpeta(self, padre: tk.Misc) -> None:
+        card = tk.Frame(padre, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
+        card.grid(row=0, column=0, sticky="ew")
+        etiqueta(card, "NUEVA CARPETA", fg=TENUE, tam=8).pack(fill="x", padx=12, pady=(10, 6))
+        nombre = entrada(card, "", 20)
+        nombre.pack(fill="x", padx=12, ipady=5)
+        etiqueta(card, "Ej.: 2026-09-18_2-ruta", fg=TENUE, tam=8).pack(fill="x", padx=12, pady=(2, 0))
+        error = etiqueta(card, "", fg=PELIGRO, tam=8, wraplength=250, justify="left")
+
+        def crear(_e=None):
+            texto = nombre.get().strip()
+            if len(texto) < 2:
+                error.configure(text="Nombre: 2–80 caracteres (letras, números, . _ -)")
+                return
+            try:
+                fila = api.crear_vuelo(texto)
+            except (api.ErrorUsuario, ValueError) as exc:
+                error.configure(text=str(exc))
+                return
+            self.vuelo_elegido = fila["name"]
+            self.ver_deposito()
+
+        boton(card, "Crear", crear, fondo=BLANCO, frente="#111111").pack(fill="x", padx=12, pady=(8, 4))
+        error.pack(fill="x", padx=12, pady=(0, 8))
+        nombre.bind("<Return>", crear)
+
+    def _fila_vuelo(self, padre: tk.Misc, vuelo: dict) -> None:
+        activo = vuelo["name"] == self.vuelo_elegido
+        fondo = "#1e3324" if activo else PANEL
+        borde = "#10b981" if activo else PANEL
+        fila = tk.Frame(padre, bg=fondo, highlightthickness=1, highlightbackground=borde, cursor="hand2")
+        fila.pack(fill="x", pady=2)
+        fotos = f"{vuelo['rgb']} RGB · {vuelo['ms']} multiespectrales" if vuelo["ms"] > 0 else f"{vuelo['images']} fotos"
+        detalle = f"{fotos} · {_bytes(vuelo['bytes'])}"
+        if vuelo.get("mosaicos"):
+            detalle += f" · {vuelo['mosaicos']} mosaicos"
+        titulo = etiqueta(fila, vuelo["name"], fg=TEXTO, bg=fondo, negrita=True, anchor="w", cursor="hand2")
+        titulo.pack(fill="x", padx=10, pady=(6, 0))
+        sub = etiqueta(fila, detalle, bg=fondo, tam=8, anchor="w", cursor="hand2")
+        sub.pack(fill="x", padx=10, pady=(0, 6))
+        for widget in (fila, titulo, sub):
+            widget.bind("<Button-1>", lambda _e, n=vuelo["name"]: self._elegir_vuelo(n))
+
+    def _elegir_vuelo(self, nombre: str) -> None:
+        self.vuelo_elegido = nombre
+        self.ver_deposito()
+
+    def _detalle_vuelo(self, padre: tk.Misc, vuelo: dict | None) -> None:
+        marco = tk.Frame(padre, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
+        marco.grid(row=0, column=1, sticky="nsew")
+        cabeza = tk.Frame(marco, bg=PANEL)
+        cabeza.pack(fill="x", padx=14, pady=(10, 8))
+        etiqueta(cabeza, "ARCHIVOS", fg=TENUE, tam=8, anchor="w").pack(fill="x")
+        etiqueta(cabeza, vuelo["name"] if vuelo else "Elegí una carpeta", fg=TEXTO, negrita=True, anchor="w").pack(
+            side="left"
+        )
+        if vuelo:
+            boton(cabeza, "Eliminar", lambda: self._borrar_vuelo(vuelo), fondo=PANEL, frente="#fca5a5").pack(side="right")
+        tk.Frame(marco, bg=BORDE, height=1).pack(fill="x")
+        if not vuelo:
+            nota(marco, "Elegí una carpeta para ver sus archivos.").pack_configure(padx=14, pady=12)
+            return
+        archivos = api.archivos_vuelo(vuelo["name"])["files"]
+        texto = "Continuar subiendo archivos a " + vuelo["name"] if archivos else "Carpeta elegida para subir archivos"
+        progreso = etiqueta(marco, "", fg=AVISO, tam=8)
+        subir = tk.Label(
+            marco,
+            text=f"{texto}\nElegí la carpeta con las fotos",
+            bg=TARJETA,
+            fg="#d4d4d8",
+            font=(FUENTE, 9),
+            pady=22,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground="#3f3f46",
+        )
+        subir.pack(fill="x", padx=14, pady=(12, 4))
+        subir.bind("<Button-1>", lambda _e: self._agregar_fotos(vuelo["name"], progreso))
+        progreso.pack(fill="x", padx=14)
+        if not archivos:
+            nota(marco, "Esta carpeta no tiene archivos.").pack_configure(padx=14, pady=8)
+            return
+        lista = Desplazable(marco, bg=TARJETA)
+        lista.marco.pack(fill="both", expand=True, padx=14, pady=(8, 14))
+        for archivo in archivos[:400]:
+            linea = tk.Frame(lista.interior, bg=TARJETA)
+            linea.pack(fill="x", padx=8, pady=1)
+            etiqueta(linea, archivo["name"], fg="#e4e4e7", bg=TARJETA, tam=8).pack(side="left")
+            etiqueta(linea, _bytes(archivo["bytes"]), fg=TENUE, bg=TARJETA, tam=8).pack(side="right")
+        if len(archivos) > 400:
+            nota(lista.interior, f"y {len(archivos) - 400} más", bg=TARJETA)
+
+    def _agregar_fotos(self, vuelo: str, progreso: tk.Label) -> None:
+        carpeta = filedialog.askdirectory(parent=self.root, title="Carpeta con las fotos del vuelo")
+        if not carpeta:
+            return
+
+        def avance(numero, total):
+            self.en_ventana(lambda: progreso.winfo_exists() and progreso.configure(text=f"Copiando {numero} de {total}…"))
+
+        def trabajo():
+            """La subida de la web (POST /deposito/vuelos/{name}/archivos), archivo por archivo."""
+            archivos = sorted(ruta for ruta in Path(carpeta).rglob("*") if ruta.is_file())
+            copiados, repetidos, rechazados = 0, 0, []
+            for numero, ruta in enumerate(archivos, start=1):
+                try:
+                    fila = api.subir_archivo(vuelo, ruta)
+                except api.ErrorUsuario as exc:
+                    rechazados.append(f"{ruta.name}: {exc}")
+                else:
+                    if fila.get("skipped"):
+                        repetidos += 1
+                    else:
+                        copiados += 1
+                avance(numero, len(archivos))
+            return copiados, repetidos, rechazados
+
+        def listo(resultado):
+            copiados, repetidos, rechazados = resultado
+            texto = f"Se copiaron {copiados} archivos." if copiados != 1 else "Se copió 1 archivo."
+            if repetidos:
+                texto += f" {repetidos} ya estaban."
+            if rechazados:
+                texto += f" {len(rechazados)} no se copiaron (tipo o tamaño)."
+            self.ver_deposito()
+            self.estado.set(texto)
+            detalle = texto + ("\n\n" + "\n".join(rechazados[:12]) if rechazados else "")
+            messagebox.showinfo("Depósito", detalle, parent=self.root)
+
+        self.tarea("Copiando fotos…", trabajo, listo, "Falló la subida")
+
+    def _borrar_vuelo(self, vuelo: dict) -> None:
+        def borrar():
+            try:
+                api.borrar_vuelo(vuelo["name"])
+            except api.ErrorUsuario as exc:
+                self.error.set(f"No se pudo borrar el vuelo: {exc}")
+                return
+            self.vuelo_elegido = None
+            self.ver_deposito()
+
+        confirmar_borrado(
+            self.root,
+            "Borrar vuelo",
+            f"Se borra la carpeta del vuelo con {vuelo['files']} archivos. Los proyectos no se tocan.",
+            vuelo["name"],
+            "Escribí el nombre del vuelo para confirmar",
+            "Borrar vuelo",
+            borrar,
+        )
+
+    # --- configuración ---------------------------------------------------------------------
+
+    def guardar_config(self, **cambios) -> None:
+        self.config = configuracion.guardar(**cambios)
+
+    def dialogo_configuracion(self) -> None:
+        ventana = dialogo(self.root, "Configuración", 480)
+        etiqueta(ventana, "Organización (pie del informe)", tam=8).pack(fill="x", padx=18, pady=(14, 2))
+        org = entrada(ventana, self.config.get("report_org", ""), 44)
+        org.pack(fill="x", padx=18, ipady=4)
+        etiqueta(ventana, "Contacto (pie del informe)", tam=8).pack(fill="x", padx=18, pady=(10, 2))
+        contacto = entrada(ventana, self.config.get("report_contact", ""), 44)
+        contacto.pack(fill="x", padx=18, ipady=4)
+        satelital = tk.BooleanVar(value=bool(self.config.get("mapa_satelital")))
+        tk.Checkbutton(
+            ventana,
+            text="Mapa base satelital ESRI (usa internet, queda guardado)",
+            variable=satelital,
+            bg=PANEL,
+            fg=TEXTO,
+            activebackground=PANEL,
+            activeforeground=TEXTO,
+            selectcolor=TARJETA,
+        ).pack(anchor="w", padx=14, pady=(8, 0))
+        nota(ventana, "El clima del vuelo lo busca el backend de la web en Open-Meteo, como en el servidor.", ancho=440)
+        etiqueta(ventana, f"Datos: {carpeta_datos()}", fg=TENUE, tam=8, wraplength=440).pack(fill="x", padx=18, pady=(12, 0))
+        etiqueta(ventana, f"Papa Field {papa_field.__version__} · web {_origen_web()}", fg=TENUE, tam=8).pack(fill="x", padx=18)
+        botones = tk.Frame(ventana, bg=PANEL)
+        botones.pack(anchor="e", padx=18, pady=14)
+
+        def guardar():
+            self.guardar_config(
+                report_org=org.get().strip() or "Papa Analytics",
+                report_contact=contacto.get().strip(),
+                mapa_satelital=satelital.get(),
+            )
+            backend.actualizar_configuracion()
+            ventana.destroy()
+            if self.espacio is not None:
+                self.espacio.visor.set_satelital(satelital.get())
+                self.espacio.dibujar_capas()
+
+        boton(botones, "Cancelar", ventana.destroy).pack(side="right")
+        boton(botones, "Guardar", guardar, fondo=BLANCO, frente="#111111").pack(side="right", padx=(0, 8))
+        centrar(ventana)
+
+    # --- ventana ----------------------------------------------------------------------------
+
+    def _ubicar(self) -> None:
+        self.root.update_idletasks()
+        ancho_pantalla = self.root.winfo_screenwidth()
+        alto_pantalla = self.root.winfo_screenheight()
+        ancho = min(1500, max(1100, ancho_pantalla - 80))
+        alto = min(920, max(680, alto_pantalla - 100))
+        self.root.minsize(1100, 660)
+        self.root.geometry(f"{ancho}x{alto}+{max(0, (ancho_pantalla - ancho) // 2)}+{max(0, (alto_pantalla - alto) // 8)}")
+        _barra_oscura(self.root)
+        logging.info("Papa Field %s ventana %sx%s", papa_field.__version__, ancho, alto)
+
+    def _cerrar(self) -> None:
+        corriendo = []
+        for project in api.proyectos():
+            estado = cosido.estado(project.id)
+            if estado.get("status") == "running" and "exit_code" not in estado:
+                corriendo.append(project.name)
+        if corriendo:
+            seguir = messagebox.askyesno(
+                "Papa Field",
+                "Se está armando el mapa de " + ", ".join(corriendo) + ".\n\n"
+                "El motor sigue trabajando aunque cierres la app, y el resultado se carga la próxima vez que la abras. ¿Cerrar?",
+                parent=self.root,
+            )
+            if not seguir:
+                return
+        self.root.destroy()
+
+
+def _bytes(valor: int) -> str:
+    if valor >= 1_073_741_824:
+        return f"{valor / 1_073_741_824:.1f} GB"
+    if valor >= 1_048_576:
+        return f"{valor / 1_048_576:.0f} MB"
+    return f"{max(0, round(valor / 1024))} KB"
+
+
+def _origen_web() -> str:
+    """El commit de la web que usa la desktop: el submódulo web/ (o el que quedó grabado en el .exe)."""
+    if getattr(sys, "frozen", False):
+        ruta = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "web_commit.txt"
+        try:
+            return ruta.read_text(encoding="utf-8").strip()[:7]
+        except OSError:
+            return "desconocido"
+    import subprocess
+
+    try:
+        resultado = subprocess.run(
+            ["git", "-C", str(backend.ruta_web().parent), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "desconocido"
+    return resultado.stdout.strip() or "desconocido"
+
+
+def _barra_oscura(root: tk.Tk) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        valor = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(valor), 4)
+    except (AttributeError, OSError):
+        pass
+
+
+def _configurar_registro() -> None:
+    try:
+        carpeta = carpeta_datos()
+    except Exception:  # noqa: BLE001
+        return
+    logging.basicConfig(
+        filename=carpeta / "papa-field.log",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        encoding="utf-8",
+        force=True,
+    )
+    logging.info("Papa Field %s", papa_field.__version__)
+
+
+def _preparar_windows() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PapaField.Escritorio.1")
+    except (AttributeError, OSError):
+        pass

@@ -1,0 +1,2 @@
+# Lo propio de la desktop. El backend de la web trae su backend/requirements.txt (submódulo web/).
+pyinstaller

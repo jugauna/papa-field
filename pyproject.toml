@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "papa-field"
+version = "0.5.0"
+description = "Papa Analytics de escritorio: el mismo análisis de lotes de papa, en esta computadora"
+requires-python = ">=3.11,<3.12"
+# El backend de la web (submódulo web/) trae sus dependencias en web/backend/requirements.txt.
+dependencies = []
+
+[project.scripts]
+papa-field = "papa_field.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+]
