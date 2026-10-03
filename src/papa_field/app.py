@@ -37,6 +37,7 @@ from papa_field.widgets import (
     etiqueta,
     nota,
     pedir_texto,
+    px,
 )
 
 
@@ -395,10 +396,10 @@ class Aplicacion:
 
         cuerpo = tk.Frame(marco, bg=FONDO)
         cuerpo.grid(row=2, column=0, sticky="nsew")
-        cuerpo.grid_columnconfigure(0, minsize=290)
+        cuerpo.grid_columnconfigure(0, minsize=px(cuerpo, 290))
         cuerpo.grid_columnconfigure(1, weight=1)
         cuerpo.grid_rowconfigure(0, weight=1)
-        izquierda = tk.Frame(cuerpo, bg=FONDO, width=290)
+        izquierda = tk.Frame(cuerpo, bg=FONDO, width=px(cuerpo, 290))
         izquierda.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         izquierda.grid_columnconfigure(0, weight=1)
         izquierda.grid_rowconfigure(1, weight=1)
@@ -791,9 +792,12 @@ class Aplicacion:
         self.root.update_idletasks()
         ancho_pantalla = self.root.winfo_screenwidth()
         alto_pantalla = self.root.winfo_screenheight()
-        ancho = min(1500, max(1100, ancho_pantalla - 80))
-        alto = min(920, max(680, alto_pantalla - 100))
-        self.root.minsize(1100, 660)
+        # Las medidas crecen con la escala de Windows, sin pasarse de la pantalla.
+        minimo_ancho = min(px(self.root, 1100), ancho_pantalla - 40)
+        minimo_alto = min(px(self.root, 660), alto_pantalla - 80)
+        ancho = min(px(self.root, 1500), max(minimo_ancho, ancho_pantalla - 80))
+        alto = min(px(self.root, 920), max(minimo_alto, alto_pantalla - 140))  # deja la barra de tareas
+        self.root.minsize(minimo_ancho, minimo_alto)
         self.root.geometry(f"{ancho}x{alto}+{max(0, (ancho_pantalla - ancho) // 2)}+{max(0, (alto_pantalla - alto) // 8)}")
         _barra_oscura(self.root)
         logging.info("Papa Field %s ventana %sx%s", papa_field.__version__, ancho, alto)

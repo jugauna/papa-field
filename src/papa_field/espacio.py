@@ -42,6 +42,7 @@ from papa_field.widgets import (
     etiqueta,
     fila,
     nota,
+    px,
     titulo_seccion,
 )
 
@@ -74,6 +75,9 @@ ZONE_HELP = {
 }
 COLORMAPS = (("rdylgn", "Rojo-verde"), ("spectral", "Espectral"), ("viridis", "Viridis"), ("gray", "Gris"))
 CIELOS = ("", "Despejado", "Parcialmente nublado", "Nublado", "Lluvia", "Ventoso")
+PESTANA_FRANJA = "#08080a"
+PESTANA_FONDO = "#111114"
+PESTANA_ENCIMA = "#1d1d22"
 TABS = (("visual", "Visual"), ("anotaciones", "Anotaciones"), ("info", "Info"), ("cultivo", "Cultivo"), ("reporte", "Informe"))
 HERRAMIENTAS = (("pan", "Mover"), ("polygon", "Área"), ("rectangle", "Rectángulo"), ("circle", "Círculo"))
 TITULOS_ROL = {
@@ -136,7 +140,7 @@ class Espacio:
         etiqueta(tope, "", fg=AVISO, bg=FONDO, textvariable=self.app.ocupado).pack(side="left", padx=8)
         etiqueta(tope, "", fg="#fca5a5", bg=FONDO, textvariable=self.app.error, wraplength=520).pack(side="left", padx=8)
 
-        self.izquierda = tk.Frame(self.marco, bg=PANEL, width=232, highlightthickness=1, highlightbackground=BORDE)
+        self.izquierda = tk.Frame(self.marco, bg=PANEL, width=px(self.marco, 232), highlightthickness=1, highlightbackground=BORDE)
         self.izquierda.grid(row=1, column=0, sticky="nsew", padx=(10, 0), pady=(0, 10))
         self.izquierda.grid_propagate(False)
         self.izquierda.pack_propagate(False)
@@ -159,20 +163,31 @@ class Espacio:
         self.hud = tk.Label(centro, text="", bg="#111113", fg=TEXTO, font=(FUENTE, 9, "bold"), padx=8, pady=4)
         self.elegir_herramienta("pan")
 
-        derecha = tk.Frame(self.marco, bg=PANEL, width=360, highlightthickness=1, highlightbackground=BORDE)
+        derecha = tk.Frame(self.marco, bg=PANEL, width=px(self.marco, 360), highlightthickness=1, highlightbackground=BORDE)
         derecha.grid(row=1, column=2, sticky="nsew", padx=(0, 10), pady=(0, 10))
         derecha.grid_propagate(False)
         derecha.grid_rowconfigure(1, weight=1)
         derecha.grid_columnconfigure(0, weight=1)
-        pestanas = tk.Frame(derecha, bg=PANEL)
+        # Pestañas como las de una planilla, pero arriba: la elegida tiene el fondo del panel,
+        # una línea de color arriba y no tiene borde abajo, así se ve unida a su contenido.
+        pestanas = tk.Frame(derecha, bg=PESTANA_FRANJA)
         pestanas.grid(row=0, column=0, sticky="ew")
         self._tabs = {}
-        for clave, texto in TABS:
-            lbl = tk.Label(pestanas, text=texto.upper(), bg=PANEL, fg=TENUE, pady=9, cursor="hand2", font=(FUENTE, 8))
-            lbl.pack(side="left", expand=True, fill="x")
-            lbl.bind("<Button-1>", lambda _e, t=clave: self.set_tab(t))
-            self._tabs[clave] = lbl
-        tk.Frame(derecha, bg=BORDE, height=1).grid(row=0, column=0, sticky="sew")
+        for columna, (clave, texto) in enumerate(TABS):
+            pestanas.grid_columnconfigure(columna, weight=1, uniform="pestanas")
+            caja = tk.Frame(pestanas, bg=PESTANA_FONDO, cursor="hand2")
+            caja.grid(row=0, column=columna, sticky="nsew", padx=(0 if columna == 0 else 1, 0), pady=(4, 0))
+            acento = tk.Frame(caja, height=2, bg=PESTANA_FONDO)
+            acento.pack(fill="x")
+            lbl = tk.Label(caja, text=texto, bg=PESTANA_FONDO, fg=TENUE, pady=7, cursor="hand2", font=(FUENTE, 8))
+            lbl.pack(fill="x")
+            base = tk.Frame(caja, height=1, bg=BORDE)
+            base.pack(fill="x", side="bottom")
+            for widget in (caja, lbl):
+                widget.bind("<Button-1>", lambda _e, t=clave: self.set_tab(t))
+                widget.bind("<Enter>", lambda _e, t=clave: self._resaltar_tab(t, True))
+                widget.bind("<Leave>", lambda _e, t=clave: self._resaltar_tab(t, False))
+            self._tabs[clave] = (caja, acento, lbl, base)
         self.inspector = Desplazable(derecha)
         self.inspector.marco.grid(row=1, column=0, sticky="nsew")
 
@@ -606,11 +621,22 @@ class Espacio:
         self.tab = tab
         self.dibujar_tab()
 
+    def _resaltar_tab(self, clave: str, encima: bool) -> None:
+        caja, acento, lbl, base = self._tabs[clave]
+        if clave == self.tab:
+            fondo, color, letra, borde = PANEL, AZUL, BLANCO, PANEL
+        else:
+            fondo, color, letra, borde = (PESTANA_ENCIMA if encima else PESTANA_FONDO), (PESTANA_ENCIMA if encima else PESTANA_FONDO), (TEXTO if encima else TENUE), BORDE
+        caja.configure(bg=fondo)
+        acento.configure(bg=color)
+        lbl.configure(bg=fondo, fg=letra, font=(FUENTE, 8, "bold" if clave == self.tab else "normal"))
+        base.configure(bg=borde)
+
     def dibujar_tab(self) -> None:
         if not self.marco.winfo_exists():
             return
-        for clave, lbl in self._tabs.items():
-            lbl.configure(fg=BLANCO if clave == self.tab else TENUE, font=(FUENTE, 8, "bold" if clave == self.tab else "normal"))
+        for clave in self._tabs:
+            self._resaltar_tab(clave, False)
         self.inspector.limpiar()
         padre = self.inspector.interior
         {

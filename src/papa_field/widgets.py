@@ -65,7 +65,23 @@ def boton(padre: tk.Misc, texto: str, comando, fondo: str = TARJETA, frente: str
     )
 
 
+def escala(widget: tk.Misc) -> float:
+    """Cuánto agranda Windows las letras (1.0 al 100 %, 1.5 al 150 %). Los anchos en píxeles
+    se multiplican por esto para que los paneles crezcan junto con el texto, como en el navegador."""
+    try:
+        puntos = float(widget.tk.call("tk", "scaling"))  # píxeles por punto: 1.333 al 100 %
+    except (tk.TclError, ValueError):
+        return 1.0
+    return max(1.0, puntos / (96 / 72))
+
+
+def px(widget: tk.Misc, valor: float) -> int:
+    return round(valor * escala(widget))
+
+
 def etiqueta(padre: tk.Misc, texto: str = "", *, fg: str = SUAVE, bg: str = PANEL, tam: int = 9, negrita: bool = False, **extra) -> tk.Label:
+    if isinstance(extra.get("wraplength"), (int, float)):
+        extra["wraplength"] = px(padre, extra["wraplength"])
     return tk.Label(
         padre,
         text=texto,
@@ -157,7 +173,7 @@ def dialogo(root: tk.Misc, titulo: str, ancho: int = 460) -> tk.Toplevel:
     ventana.transient(root.winfo_toplevel())
     ventana.resizable(False, False)
     ventana.bind("<Escape>", lambda _e: ventana.destroy())
-    ventana.minsize(ancho, 10)
+    ventana.minsize(px(root, ancho), 10)
     return ventana
 
 
