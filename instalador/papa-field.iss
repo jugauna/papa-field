@@ -62,6 +62,8 @@ Filename: "{app}\Papa Field.exe"; Description: "Abrir Papa Field"; Flags: nowait
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+// Los proyectos nunca se borran al desinstalar: un "Sí" apurado no puede llevarse los lotes.
+// Solo se avisa dónde quedan, para borrarlos a mano si de verdad hace falta.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Datos: String;
@@ -70,10 +72,9 @@ begin
   begin
     Datos := ExpandConstant('{localappdata}\Papa Field');
     if DirExists(Datos) then
-      if MsgBox('¿Borrar también los proyectos, el Depósito y los informes guardados en esta computadora?' + #13#10#13#10 +
-                Datos + #13#10#13#10 +
-                'Si elegís No, quedan ahí y una próxima instalación los vuelve a abrir.',
-                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-        DelTree(Datos, True, True, True);
+      MsgBox('Papa Field se desinstaló. Tus proyectos, el Depósito y los informes quedan guardados en:' + #13#10#13#10 +
+             Datos + #13#10#13#10 +
+             'Si volvés a instalar Papa Field, los encuentra ahí.',
+             mbInformation, MB_OK);
   end;
 end;

@@ -881,7 +881,11 @@ def _preparar_windows() -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        # DPI del sistema (-2), como IDLE: Tk no sabe redibujarse cuando una ventana pasa a un
+        # monitor con otra escala. Con "por monitor" (-4) Windows achicaba los diálogos al
+        # arrastrarlos de 150 % a 100 % y el contenido quedaba cortado. Así, en los otros monitores
+        # Windows escala la ventana entera.
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-2))
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PapaField.Escritorio.1")
     except (AttributeError, OSError):
         pass

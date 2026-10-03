@@ -162,11 +162,17 @@ def dialogo(root: tk.Misc, titulo: str, ancho: int = 460) -> tk.Toplevel:
 
 
 def centrar(ventana: tk.Toplevel) -> None:
+    """Sobre la ventana de la app (en el monitor donde está), no en el centro de la pantalla principal."""
     ventana.update_idletasks()
     ancho = ventana.winfo_reqwidth()
     alto = ventana.winfo_reqheight()
-    x = max(0, (ventana.winfo_screenwidth() - ancho) // 2)
-    y = max(0, (ventana.winfo_screenheight() - alto) // 3)
+    padre = ventana.master.winfo_toplevel() if ventana.master is not None else None
+    if padre is not None and padre.winfo_viewable():
+        x = padre.winfo_rootx() + (padre.winfo_width() - ancho) // 2
+        y = padre.winfo_rooty() + max(0, (padre.winfo_height() - alto) // 3)
+    else:
+        x = max(0, (ventana.winfo_screenwidth() - ancho) // 2)
+        y = max(0, (ventana.winfo_screenheight() - alto) // 3)
     ventana.geometry(f"+{x}+{y}")
     ventana.grab_set()
 
