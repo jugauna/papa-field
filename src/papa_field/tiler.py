@@ -57,8 +57,10 @@ def asegurar() -> str:
         from app.core.config import settings
 
         puerto = _puerto_libre()
+        # log_config=None: en el .exe sin consola no hay stdout y el formato con colores de uvicorn
+        # falla al arrancar. Sus mensajes van al registro de la app.
         servidor = uvicorn.Server(
-            uvicorn.Config(_app(), host="127.0.0.1", port=puerto, log_level="warning", lifespan="off")
+            uvicorn.Config(_app(), host="127.0.0.1", port=puerto, log_level="warning", lifespan="off", log_config=None)
         )
         threading.Thread(target=servidor.run, name="titiler-local", daemon=True).start()
         limite = time.monotonic() + 20

@@ -12,7 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import papa_field
-from papa_field import api, backend, configuracion, cosido
+from papa_field import api, backend, configuracion, cosido, portal
 from papa_field.rutas import carpeta_datos, ruta_icono
 from papa_field.widgets import (
     AVISO,
@@ -43,6 +43,7 @@ from papa_field.widgets import (
 def main() -> None:
     _preparar_windows()
     _configurar_registro()
+    portal.instalar_anotador()
     # Como el lifespan del backend: esquema con Alembic y tareas cortadas marcadas como fallidas.
     backend.iniciar()
     root = tk.Tk()
@@ -86,6 +87,7 @@ class Aplicacion:
         else:
             self.ver_proyectos()
         self.vigilar_cosidos()
+        root.after(3000, self._portal_al_abrir)
 
     # --- marco --------------------------------------------------------------------------
 
@@ -595,6 +597,18 @@ class Aplicacion:
             selectcolor=TARJETA,
         ).pack(anchor="w", padx=14, pady=(8, 0))
         nota(ventana, "El clima del vuelo lo busca el backend de la web en Open-Meteo, como en el servidor.", ancho=440)
+        self._seccion_portal(ventana)
+        errores = tk.BooleanVar(value=bool(self.config.get("enviar_errores", True)))
+        tk.Checkbutton(
+            ventana,
+            text="Avisar al portal los errores de la app (sin datos de proyectos)",
+            variable=errores,
+            bg=PANEL,
+            fg=TEXTO,
+            activebackground=PANEL,
+            activeforeground=TEXTO,
+            selectcolor=TARJETA,
+        ).pack(anchor="w", padx=14, pady=(6, 0))
         etiqueta(ventana, f"Datos: {carpeta_datos()}", fg=TENUE, tam=8, wraplength=440).pack(fill="x", padx=18, pady=(12, 0))
         etiqueta(ventana, f"Papa Field {papa_field.__version__} · web {_origen_web()}", fg=TENUE, tam=8).pack(fill="x", padx=18)
         botones = tk.Frame(ventana, bg=PANEL)
@@ -605,6 +619,7 @@ class Aplicacion:
                 report_org=org.get().strip() or "Papa Analytics",
                 report_contact=contacto.get().strip(),
                 mapa_satelital=satelital.get(),
+                enviar_errores=errores.get(),
             )
             backend.actualizar_configuracion()
             ventana.destroy()
@@ -615,6 +630,160 @@ class Aplicacion:
         boton(botones, "Cancelar", ventana.destroy).pack(side="right")
         boton(botones, "Guardar", guardar, fondo=BLANCO, frente="#111111").pack(side="right", padx=(0, 8))
         centrar(ventana)
+
+    # --- portal: actualizaciones y errores -----------------------------------------------------
+
+    def _en_hilo(self, funcion, ok, falla) -> None:
+        """Para el portal: corre en un hilo y vuelve a la ventana con el resultado o el error,
+        sin tocar el estado de "ocupado" de los cálculos."""
+
+        def trabajo():
+            try:
+                resultado = funcion()
+            except portal.ErrorPortal as exc:
+                self.en_ventana(lambda: falla(exc))
+            except Exception as exc:  # noqa: BLE001 - es un bug: queda anotado para el portal
+                logging.exception("Falló la conexión con el portal")
+                self.en_ventana(lambda e=exc: falla(e))
+            else:
+                self.en_ventana(lambda: ok(resultado))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _portal_al_abrir(self) -> None:
+        """Al abrir, si hay internet: manda los errores anotados y avisa si hay versión nueva."""
+        if not portal.vinculada():
+            return
+        enviar = bool(self.config.get("enviar_errores", True))
+        commit = _origen_web()
+
+        def trabajo():
+            if enviar:
+                try:
+                    portal.enviar_errores()
+                except portal.ErrorPortal:
+                    pass
+            return portal.buscar_actualizacion(commit)
+
+        def listo(resultado):
+            if resultado.get("hay_nueva"):
+                self.estado.set(f"Hay una versión nueva: {resultado['ultima']['version']} · Configuración")
+
+        self._en_hilo(trabajo, listo, lambda _exc: None)
+
+    def _seccion_portal(self, padre: tk.Misc) -> None:
+        marco = tk.Frame(padre, bg=PANEL)
+        marco.pack(fill="x", padx=18, pady=(14, 0))
+
+        def dibujar(mensaje: str = "", color: str = TENUE, ultima: dict | None = None) -> None:
+            if not marco.winfo_exists():
+                return
+            for hijo in marco.winfo_children():
+                hijo.destroy()
+            etiqueta(marco, "ACTUALIZACIONES", fg=TENUE, tam=8).pack(fill="x")
+            datos = portal.leer()
+            progreso = None
+            if not datos.get("token"):
+                etiqueta(
+                    marco,
+                    f"Ingresá una sola vez con tu usuario de {portal.url_portal()}. La app sigue funcionando sin internet.",
+                    tam=8,
+                    wraplength=440,
+                    justify="left",
+                ).pack(fill="x", pady=(2, 6))
+                fila = tk.Frame(marco, bg=PANEL)
+                fila.pack(fill="x")
+                columnas = []
+                for rotulo in ("Usuario", "Contraseña"):
+                    columna = tk.Frame(fila, bg=PANEL)
+                    columna.pack(side="left", padx=(0, 6))
+                    etiqueta(columna, rotulo, tam=8).pack(anchor="w")
+                    columnas.append(columna)
+                usuario = entrada(columnas[0], datos.get("usuario", ""), 16)
+                usuario.pack(ipady=3)
+                clave = entrada(columnas[1], "", 16)
+                clave.configure(show="•")
+                clave.pack(ipady=3)
+
+                def ingresar(_e=None):
+                    texto_usuario, texto_clave = usuario.get().strip(), clave.get()
+                    if not texto_usuario or not texto_clave:
+                        dibujar("Completá usuario y contraseña.", PELIGRO)
+                        return
+                    dibujar("Ingresando…")
+                    self._en_hilo(
+                        lambda: portal.ingresar(texto_usuario, texto_clave, _origen_web()),
+                        lambda _d: dibujar("Listo. Ya podés buscar actualizaciones.", VERDE),
+                        lambda exc: dibujar(f"No se pudo ingresar: {exc}", PELIGRO),
+                    )
+
+                clave.bind("<Return>", ingresar)
+                boton(fila, "Ingresar", ingresar, fondo=BLANCO, frente="#111111").pack(side="left", anchor="s")
+            else:
+                fila = tk.Frame(marco, bg=PANEL)
+                fila.pack(fill="x", pady=(2, 6))
+                etiqueta(fila, f"Conectada como {datos.get('nombre') or datos.get('usuario')}", fg=TEXTO).pack(side="left")
+                cambiar = etiqueta(fila, "Cambiar usuario", fg=TENUE, tam=8, cursor="hand2")
+                cambiar.pack(side="left", padx=10)
+                cambiar.bind("<Button-1>", lambda _e: (portal.olvidar(), dibujar()))
+
+                def mostrar(resultado: dict) -> None:
+                    if resultado.get("hay_nueva"):
+                        nueva = resultado["ultima"]
+                        dibujar(f"Hay una versión nueva: {nueva['version']} ({_bytes(nueva['tamano'])}).", AVISO, nueva)
+                    else:
+                        dibujar(f"Tenés la última versión ({papa_field.__version__}).", VERDE)
+
+                def buscar():
+                    dibujar("Buscando…")
+                    self._en_hilo(lambda: portal.buscar_actualizacion(_origen_web()), mostrar, lambda exc: dibujar(str(exc), PELIGRO))
+
+                botones = tk.Frame(marco, bg=PANEL)
+                botones.pack(fill="x")
+                boton(botones, "Buscar actualización", buscar).pack(side="left")
+                if ultima:
+                    progreso = etiqueta(marco, "", fg=AVISO, tam=8)
+                    boton(
+                        botones, f"Descargar e instalar {ultima['version']}", lambda: self._actualizar(ultima, progreso, dibujar),
+                        fondo=BLANCO, frente="#111111",
+                    ).pack(side="left", padx=8)
+            if mensaje:
+                etiqueta(marco, mensaje, fg=color, tam=8, wraplength=440, justify="left").pack(fill="x", pady=(6, 0))
+            if ultima and ultima.get("notas"):
+                etiqueta(marco, ultima["notas"], fg=SUAVE, tam=8, wraplength=440, justify="left").pack(fill="x", pady=(2, 0))
+            if progreso is not None:
+                progreso.pack(fill="x", pady=(4, 0))
+
+        dibujar()
+
+    def _actualizar(self, ultima: dict, progreso: tk.Label, dibujar) -> None:
+        def avance(recibido: int, total: int) -> None:
+            texto = f"Bajando {_bytes(recibido)}" + (f" de {_bytes(total)}" if total else "") + "…"
+            self.en_ventana(lambda: progreso.winfo_exists() and progreso.configure(text=texto))
+
+        def bajado(archivo: Path) -> None:
+            if not portal.puede_instalar():
+                dibujar(f"Versión {ultima['version']} bajada en {archivo}. Esta copia de desarrollo se actualiza con git.", VERDE)
+                return
+            seguir = messagebox.askyesno(
+                "Papa Field",
+                f"Papa Field se cierra para instalar la versión {ultima['version']} y se vuelve a abrir sola.\n\n"
+                "Tus proyectos no se tocan. Un cosido en curso sigue y se carga al volver a abrir. ¿Instalar ahora?",
+                parent=self.root,
+            )
+            if not seguir:
+                dibujar(f"La versión {ultima['version']} quedó bajada. Instalala cuando quieras.", TENUE, ultima)
+                return
+            try:
+                portal.instalar(archivo)
+            except portal.ErrorPortal as exc:
+                dibujar(str(exc), PELIGRO)
+                return
+            logging.info("Instalando la versión %s", ultima["version"])
+            self.root.destroy()
+
+        progreso.configure(text="Bajando…")
+        self._en_hilo(lambda: portal.bajar(ultima, avance), bajado, lambda exc: dibujar(str(exc), PELIGRO, ultima))
 
     # --- ventana ----------------------------------------------------------------------------
 

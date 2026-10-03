@@ -1,9 +1,13 @@
-# Construye Papa Field y lo instala para el usuario actual: programa, acceso directo y menú Inicio.
+﻿# Construye Papa Field y lo instala para el usuario actual: programa, acceso directo y menú Inicio.
 # No pide administrador. Los proyectos quedan en %LOCALAPPDATA%\Papa Field (projects, incoming, reports).
 #
 #   .\instalador\construir.ps1                 # construye e instala
 #   .\instalador\construir.ps1 -SoloConstruir  # deja el .exe en %LOCALAPPDATA%\Papa Field\paquete\dist
-param([switch]$SoloConstruir)
+#   .\instalador\construir.ps1 -SoloConstruir -Publicar  # además copia el .zip al portal (P:\portal\versiones)
+#
+# Siempre arma PapaField-<versión>-windows.zip: es lo que publica el portal y lo que instala
+# "Buscar actualización" en cada desktop.
+param([switch]$SoloConstruir, [switch]$Publicar, [string]$Versiones = "P:\portal\versiones")
 $ErrorActionPreference = "Stop"
 
 $raiz = Split-Path -Parent $PSScriptRoot
@@ -93,6 +97,20 @@ if (-not (Test-Path (Join-Path $compilado "Papa Field.exe"))) {
     throw "No se generó Papa Field.exe"
 }
 Copy-Item (Join-Path $raiz "instalador\papa-field.ico") (Join-Path $compilado "papa-field.ico") -Force
+
+# Paquete para el portal: el contenido de la carpeta del programa, con Papa Field.exe en la raíz.
+$version = ([regex]::Match((Get-Content (Join-Path $raiz "src\papa_field\__init__.py") -Raw), '__version__ = "([^"]+)"')).Groups[1].Value
+if (-not $version) { throw "No se encontró la versión en src\papa_field\__init__.py" }
+$zip = Join-Path $paquete "PapaField-$version-windows.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($compilado, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+Write-Host "Paquete: $zip"
+if ($Publicar) {
+    if (-not (Test-Path $Versiones)) { throw "No se encuentra la carpeta de versiones del portal: $Versiones" }
+    Copy-Item $zip $Versiones -Force
+    Write-Host "Copiado a $Versiones. Falta publicarlo en https://papafield.jugauna.com/admin/versiones ($version)."
+}
 
 if ($SoloConstruir) {
     Write-Host "Listo (sin instalar): $(Join-Path $compilado 'Papa Field.exe')"

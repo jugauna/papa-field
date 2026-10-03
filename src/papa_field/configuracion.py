@@ -13,6 +13,7 @@ POR_DEFECTO = {
     # Igual que la web: el mapa base es satelital.
     "mapa_satelital": True,
     "capas_ocultas": [],
+    "enviar_errores": True,
     "ultimo_proyecto_id": "",
 }
 

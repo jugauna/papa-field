@@ -36,7 +36,7 @@ La web (`papa-analytics`) es la referencia. Papa Field es su versión de escrito
 - **Sin login ni roles**: la desktop la usa una persona.
 - **Muestreo en un proceso aparte con tope de tiempo**: mismos puntos, pero si no termina se corta (ver abajo).
 - **Ecualización del histograma**: la desktop colorea en forma continua según la distribución; la web probablemente deja casi todo transparente (ver abajo).
-- **Extras**: "Ver avance del cosido", Configuración (organización y contacto del informe, mapa satelital) y `--autoprueba`.
+- **Extras**: actualizaciones y aviso de errores con el portal (`papa-portal`), "Ver avance del cosido", Configuración (organización y contacto del informe, mapa satelital) y `--autoprueba`.
 
 ## Falta en la desktop
 
