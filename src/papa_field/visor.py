@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import math
 import queue
 import threading
@@ -87,7 +88,14 @@ class Visor:
         self._cache_lecturas: dict = {}
         self._grilla_clave = None
         self._grilla = None
+        # El mapa satelital se baja en su propio hilo desde que se pide la vista, en paralelo con
+        # la lectura de las capas: antes empezaba recién después de leerlas y el fondo tardaba.
+        self._evento_base = threading.Event()
+        self._bloqueo_base = threading.Lock()
+        self._base_lista: tuple | None = None  # (pedido, imagen) del último fondo completo
+        self._grilla_armando: str | None = None  # clave de la imagen de zonas que se está armando
         threading.Thread(target=self._trabajar, daemon=True).start()
+        threading.Thread(target=self._trabajar_base, daemon=True).start()
 
         c = self.canvas
         c.bind("<Configure>", lambda _e: self._al_cambiar_tamano())
@@ -226,6 +234,8 @@ class Visor:
         )
         self._pedido = pedido
         self._evento.set()
+        if pedido.satelital:
+            self._evento_base.set()
 
     def _trabajar(self) -> None:
         while True:
@@ -250,36 +260,90 @@ class Visor:
             if self._pedido is not pedido:
                 continue
             self._cache_lecturas = {(vista, path, bidx): lecturas[path] for path, bidx in pedido.capas if path in lecturas}
-            base = None
-            faltan = False
-            if pedido.satelital:
-                base, faltan = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=False)
-            if self._grilla_pendiente(pedido):
-                # Pasar zonas de clase a imagen tarda unos segundos la primera vez: las capas no esperan.
-                self._cola.put((pedido, lecturas, base, _SIN_CAMBIO))
+            # Pasar zonas de clase a imagen tarda unos segundos la primera vez: se arma en otro
+            # hilo y, mientras, la vista sale con el fondo, las capas y el contorno del lote.
+            pendiente = self._grilla_pendiente(pedido)
+            if pendiente:
+                self._armar_grilla(pedido)
             try:
-                zonas = self._capa_zonas(pedido)
+                zonas = self._capa_zonas(pedido, con_clases=not pendiente)
             except Exception:  # noqa: BLE001 - sin zonas, el mapa se ve igual
                 zonas = None
             if self._pedido is not pedido:
                 continue
-            self._cola.put((pedido, lecturas, base, zonas))
-            if faltan and self._pedido is pedido:
-                base, _ = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=True)
-                if self._pedido is pedido:
-                    self._cola.put((pedido, lecturas, base, zonas))
+            self._cola.put(("capas", pedido, lecturas, self._fondo_para(pedido), zonas))
+
+    def _fondo_para(self, pedido: _Pedido) -> Image.Image | None:
+        """El fondo completo si el otro hilo ya lo bajó; si no, lo que haya en el disco."""
+        if not pedido.satelital:
+            return None
+        with self._bloqueo_base:
+            lista = self._base_lista
+        if lista is not None and lista[0] is pedido:
+            return lista[1]
+        base, _faltan = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=False)
+        return base
+
+    def _armar_grilla(self, pedido: _Pedido) -> None:
+        clases = [zona for zona in pedido.zonas if (zona.get("role") or "annotation") in RASTERIZADAS]
+        clave = self._clave_grilla(clases)
+        if self._grilla_armando == clave:
+            return
+        self._grilla_armando = clave
+
+        def armar():
+            try:
+                self._grilla_de(clases)
+            except Exception:  # noqa: BLE001 - sin imagen de zonas, el mapa se ve igual
+                logging.exception("No se pudieron pasar las zonas a imagen")
+            finally:
+                self._grilla_armando = None
+            self._cola.put(("grilla", None, None, None, _SIN_CAMBIO))
+
+        threading.Thread(target=armar, name="zonas-a-imagen", daemon=True).start()
+
+    def _trabajar_base(self) -> None:
+        while True:
+            self._evento_base.wait()
+            self._evento_base.clear()
+            pedido = self._pedido
+            if pedido is None or not pedido.satelital:
+                continue
+            try:
+                base, _faltan = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=True)
+            except Exception:  # noqa: BLE001 - sin internet o una tesela rota: el mapa sigue sin fondo
+                continue
+            with self._bloqueo_base:
+                self._base_lista = (pedido, base)
+            if self._pedido is pedido:
+                self._cola.put(("fondo", pedido, None, base, _SIN_CAMBIO))
 
     def _atender(self) -> None:
         try:
             while True:
-                pedido, lecturas, base, zonas = self._cola.get_nowait()
-                if pedido is self._pedido:
-                    self._lecturas = lecturas
-                    self._base = base
-                    if zonas is not _SIN_CAMBIO:
-                        self._zonas_img = zonas
-                    self._clave_datos = (pedido.caja, pedido.ancho, pedido.alto)
-                    self._componer()
+                tipo, pedido, lecturas, base, zonas = self._cola.get_nowait()
+                if tipo == "grilla":
+                    self._pedir()  # misma vista: las capas salen de la caché, solo se suman las zonas
+                    continue
+                if pedido is not self._pedido:
+                    continue
+                if tipo == "fondo":
+                    # Llegó el fondo completo: si las capas de esta vista ya están, se recompone;
+                    # si no, el hilo de capas lo toma cuando termina.
+                    if self._clave_datos == (pedido.caja, pedido.ancho, pedido.alto):
+                        self._base = base
+                        self._componer()
+                    continue
+                with self._bloqueo_base:
+                    lista = self._base_lista
+                if lista is not None and lista[0] is pedido:
+                    base = lista[1]  # el fondo completo pudo llegar mientras se leían las capas
+                self._lecturas = lecturas
+                self._base = base
+                if zonas is not _SIN_CAMBIO:
+                    self._zonas_img = zonas
+                self._clave_datos = (pedido.caja, pedido.ancho, pedido.alto)
+                self._componer()
         except queue.Empty:
             pass
         if self.canvas.winfo_exists():
@@ -336,14 +400,14 @@ class Visor:
             self._zonas_merc[clave] = salida
         return self._zonas_merc[clave]
 
-    def _capa_zonas(self, pedido: _Pedido) -> Image.Image | None:
-        """Las zonas de la vista, en el hilo de fondo."""
+    def _capa_zonas(self, pedido: _Pedido, con_clases: bool = True) -> Image.Image | None:
+        """Las zonas de la vista, en el hilo de fondo. Sin `con_clases`, solo las de vector."""
         if not pedido.zonas:
             return None
         caja, ancho, alto = pedido.caja, pedido.ancho, pedido.alto
         imagen = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
         clases = [zona for zona in pedido.zonas if (zona.get("role") or "annotation") in RASTERIZADAS]
-        if clases:
+        if clases and con_clases:
             grilla = self._grilla_de(clases)
             if grilla is not None:
                 caja_g, res_g, imagen_g = grilla
