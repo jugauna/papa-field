@@ -146,3 +146,49 @@ def test_avance_por_foto_durante_la_busqueda_de_puntos(tmp_path):
     )
     estado = surco.consultar(tmp_path)
     assert estado["texto"] == "Buscando puntos: foto 406 de 811…" and estado["porcentaje"] == 2 + round(33 * 406 / 811)
+
+
+def test_multiespectral_agrupa_las_cuatro_bandas():
+    from papa_field.surco import multiespectral as ms
+
+    nombres = [f"DJI_1_000{n}_MS_{b}.TIF" for n in (1, 2) for b in ("G", "R", "RE", "NIR")] + ["DJI_1_0003_MS_G.TIF", "DJI_1_0001_D.JPG"]
+    grupos = ms.agrupar(nombres)
+    assert len(grupos) == 2  # el disparo 3 no tiene las 4 bandas y la foto RGB no cuenta
+    assert set(next(iter(grupos.values()))) == {"G", "R", "RE", "NIR"}
+
+
+def test_reflectancia_con_el_sensor_de_sol():
+    from papa_field.surco import multiespectral as ms
+
+    xmp = {"BlackLevel": "3200", "SensorGain": "1.0", "ExposureTime": "1000", "SensorGainAdjustment": "0.5", "Irradiance": "10000"}
+    negro, factor = ms.factor_reflectancia(xmp)
+    assert negro == 3200
+    # Doble de luz del sol → mitad de reflectancia para el mismo valor medido.
+    _, factor_doble = ms.factor_reflectancia(dict(xmp, Irradiance="20000"))
+    assert factor_doble == pytest.approx(factor / 2)
+    with pytest.raises(motor.ErrorSurco):
+        ms.factor_reflectancia(dict(xmp, Irradiance="0"))
+
+
+def test_alineacion_recupera_un_corrimiento_conocido():
+    import cv2
+
+    from papa_field.surco import multiespectral as ms
+
+    # Una escena con lotes, alambrados y árboles: bordes como los de un vuelo real.
+    rng = np.random.default_rng(3)
+    base = np.full((600, 800), 300, np.float32)
+    for _ in range(25):
+        x, y, w, h = (int(v) for v in rng.integers([0, 0, 40, 40], [760, 560, 220, 160]))
+        cv2.rectangle(base, (x, y), (x + w, y + h), float(rng.integers(100, 900)), -1)
+    for _ in range(12):
+        cv2.line(base, tuple(int(v) for v in rng.integers(0, 600, 2)), tuple(int(v) for v in rng.integers(0, 800, 2)), 1000.0, 2)
+    for _ in range(30):
+        cv2.circle(base, tuple(int(v) for v in rng.integers([0, 0], [800, 600])), int(rng.integers(4, 15)), 50.0, -1)
+    H = np.array([[1, 0, -12.0], [0, 1, 7.0], [0, 0, 1]], np.float32)  # la banda está corrida 12 y 7 píxeles
+    banda = cv2.warpPerspective(base, np.linalg.inv(H), (800, 600))
+    resultado = ms._ecc(ms._bordes(base), ms._bordes(banda), factor=0.5)
+    assert resultado is not None and resultado[0] > 0.8
+    # Convención del motor: banda(H·x) ≈ referencia(x). La banda se armó con base(H·x), así que
+    # la corrección medida es la inversa.
+    assert resultado[1][0, 2] == pytest.approx(12, abs=0.5) and resultado[1][1, 2] == pytest.approx(-7, abs=0.5)

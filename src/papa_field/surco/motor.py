@@ -25,7 +25,7 @@ from rasterio.enums import ColorInterp, Resampling
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 
-NUMERO_RE = re.compile(r"_(\d{4})_[A-Z]+\.(JPG|JPEG|TIF|TIFF)$", re.IGNORECASE)
+NUMERO_RE = re.compile(r"_(\d{4})_(?:MS_)?[A-Z]+\.(JPG|JPEG|TIF|TIFF)$", re.IGNORECASE)
 CALIBRACIONES: Path | None = None  # lo fija quien llama: <datos>/surco/calibraciones.json
 
 
@@ -307,7 +307,11 @@ XMP_RE = {
 MIN_PUNTOS = 50
 
 
+XMP_ORIGEN: dict[str, Path] = {}  # nombre de imagen armada → foto original con el XMP
+
+
 def leer_xmp(ruta: Path) -> dict[str, str]:
+    ruta = XMP_ORIGEN.get(ruta.name, ruta)
     datos = ruta.read_bytes()[:300000]
     return {c: m.group(1).decode() for c, r in XMP_RE.items() if (m := r.search(datos))}
 
@@ -840,19 +844,24 @@ PRESETS = {
 }
 
 
-def coser(fotos: Path, nombres: list[str], salida: Path, trabajo: Path, preset: str = "rapido", avisar=None) -> dict:
-    """Arma el ortomosaico RGB de `nombres` (dentro de `fotos`) en `salida` (GeoTIFF RGBA).
-    `avisar(porcentaje, texto)` recibe el avance. Devuelve un resumen del vuelo."""
-    opciones = PRESETS.get(preset, PRESETS["rapido"])
+class Ubicacion:
+    """Cámaras ubicadas y georreferenciadas, con el suelo y el tamaño del píxel en el suelo."""
+
+    def __init__(self, rec, origen, epsg, suelo, geo, gsd):
+        self.rec, self.origen, self.epsg, self.suelo, self.geo, self.gsd = rec, origen, epsg, suelo, geo, gsd
+
+
+def ubicar_camaras(fotos: Path, nombres: list[str], trabajo: Path, opciones: dict, reloj: Reloj,
+                   posiciones=None, clave: str | None = None) -> Ubicacion:
+    """GPS, puntos en común, cámaras ubicadas y ajustadas, georreferencia y suelo."""
     trabajo.mkdir(parents=True, exist_ok=True)
-    reloj = Reloj(avisar)
     reloj.fase(1, "Leyendo el GPS de las fotos…")
-    posiciones = leer_posiciones(fotos, nombres)
+    posiciones = posiciones or leer_posiciones(fotos, nombres)
     if len(posiciones) < 3:
         raise ErrorSurco("Las fotos no traen GPS (ni un archivo .MRK del dron): no se puede ubicar el mapa.")
     lat, lon, _ = next(iter(posiciones.values()))
     epsg = epsg_utm(lat, lon)
-    clave = clave_camara(fotos, nombres[0])
+    clave = clave or clave_camara(fotos, nombres[0])
     calibracion = leer_calibracion(clave)
     print(
         f"{len(nombres)} fotos, {len(posiciones)} con posición · cámara {clave} · "
@@ -872,20 +881,33 @@ def coser(fotos: Path, nombres: list[str], salida: Path, trabajo: Path, preset: 
     reloj.fase(70, "Modelando el suelo…")
     origen = georreferenciar(rec, posiciones, epsg, reloj)
     suelo, geo = modelar_suelo(rec, 5.0, reloj)
-    # Resolución a partir del tamaño del píxel en el suelo (GSD): altura sobre el suelo / focal.
+    # Tamaño del píxel en el suelo (GSD): altura sobre el suelo / focal.
     camara = next(iter(rec.cameras.values()))
     alturas = [im.projection_center()[2] for im in rec.images.values()]
     gsd = max(0.005, (float(np.median(alturas)) - float(np.median(suelo))) / camara.focal_length_x)
-    res = round(gsd * opciones["veces_gsd"], 4)
-    reloj.fase(74, f"Armando el ortomosaico a {res * 100:.1f} cm…")
-    ortomosaico(rec, fotos, suelo, geo, origen, epsg, res, salida, reloj, trabajo, fundir=True)
-    reloj.fase(99, "Ortomosaico listo")
+    return Ubicacion(rec, origen, epsg, suelo, geo, gsd)
+
+
+def resumen(nombres, ubicacion: Ubicacion, res: float, reloj: Reloj) -> dict:
     print(f"Listo en {reloj.total():.0f} s", flush=True)
     return {
         "fotos": len(nombres),
-        "ubicadas": rec.num_reg_images(),
-        "puntos": rec.num_points3D(),
+        "ubicadas": ubicacion.rec.num_reg_images(),
+        "puntos": ubicacion.rec.num_points3D(),
         "resolucion_cm": round(res * 100, 1),
         "segundos": round(reloj.total()),
         "etapas": [(nombre, round(seg, 1)) for nombre, seg in reloj.etapas],
     }
+
+
+def coser(fotos: Path, nombres: list[str], salida: Path, trabajo: Path, preset: str = "rapido", avisar=None) -> dict:
+    """Arma el ortomosaico RGB de `nombres` (dentro de `fotos`) en `salida` (GeoTIFF RGBA).
+    `avisar(porcentaje, texto)` recibe el avance. Devuelve un resumen del vuelo."""
+    opciones = PRESETS.get(preset, PRESETS["rapido"])
+    reloj = Reloj(avisar)
+    u = ubicar_camaras(fotos, nombres, trabajo, opciones, reloj)
+    res = round(u.gsd * opciones["veces_gsd"], 4)
+    reloj.fase(74, f"Armando el ortomosaico a {res * 100:.1f} cm…")
+    ortomosaico(u.rec, fotos, u.suelo, u.geo, u.origen, u.epsg, res, salida, reloj, trabajo, fundir=True)
+    reloj.fase(99, "Ortomosaico listo")
+    return resumen(nombres, u, res, reloj)

@@ -1,5 +1,5 @@
-"""Cosido local: RGB con Surco, el motor propio (sin WSL); multiespectral con OpenDroneMap en
-Ubuntu (WSL2), por CPU, hasta que Surco lo soporte.
+"""Cosido local con Surco, el motor propio: RGB y multiespectral, sin WSL. El camino de
+OpenDroneMap en Ubuntu (WSL2) queda en este archivo pero ya no se usa desde la ventana.
 
 Lo propio de la desktop es dónde corre el cosido: acá, sin NodeODM. Todo lo demás es la web:
 las opciones de cada preset (services/odm.job_options), el trabajo en la tabla odm_jobs
@@ -42,8 +42,8 @@ PRESETS = (
 )
 SENSORES = (("rgb", "RGB (cámara común)"), ("ms", "Multiespectral (bandas G, R, RE, NIR)"))
 PRESETS_SURCO = (
-    ("rapido", "Rápido (unos 7 cm, como OpenDroneMap)"),
-    ("calidad", "Calidad (unos 5 cm, más lento)"),
+    ("rapido", "Rápido"),
+    ("calidad", "Calidad (más lento, más detalle)"),
 )
 
 
@@ -169,8 +169,8 @@ def empezar(project_id: str, vuelo: str, preset: str, sensor: str) -> dict:
     fotos = list_images(carpeta_vuelo, sensor)
     if len(fotos) < 3:
         raise api.ErrorUsuario("Hacen falta al menos 3 fotos con GPS")
-    if sensor == "rgb":
-        return _empezar_surco(project_id, carpeta_vuelo, fotos, preset)
+    if sensor in ("rgb", "ms"):
+        return _empezar_surco(project_id, carpeta_vuelo, fotos, preset, sensor)
     carpeta = _carpeta(project_id, sensor)
     imagenes = carpeta / "images"
     if imagenes.exists():
@@ -210,8 +210,8 @@ def empezar(project_id: str, vuelo: str, preset: str, sensor: str) -> dict:
     return estado(project_id)
 
 
-def _empezar_surco(project_id: str, carpeta_vuelo: Path, fotos: list[Path], preset: str) -> dict:
-    """RGB con Surco: en un proceso aparte, sin copiar las fotos (las lee del Depósito)."""
+def _empezar_surco(project_id: str, carpeta_vuelo: Path, fotos: list[Path], preset: str, sensor: str = "rgb") -> dict:
+    """Surco en un proceso aparte, sin copiar las fotos (las lee del Depósito)."""
     falta = surco.disponible()
     if falta:
         raise api.ErrorUsuario(f"Surco no puede correr en esta computadora: {falta}")
@@ -220,7 +220,7 @@ def _empezar_surco(project_id: str, carpeta_vuelo: Path, fotos: list[Path], pres
         shutil.rmtree(trabajo, ignore_errors=True)
     nombres = [str(foto.relative_to(carpeta_vuelo)) for foto in fotos]
     clave = preset if preset in dict(PRESETS_SURCO) else "rapido"
-    surco.lanzar(trabajo, carpeta_vuelo, nombres, trabajo / "orto.tif", clave)
+    surco.lanzar(trabajo, carpeta_vuelo, nombres, trabajo / "orto.tif", clave, sensor)
     db = SessionLocal()
     try:
         job = PhotogrammetryJob(
@@ -228,9 +228,9 @@ def _empezar_surco(project_id: str, carpeta_vuelo: Path, fotos: list[Path], pres
             odm_uuid=SURCO,
             status="running",
             progress=0,
-            message=f"Surco: armando el mapa con {len(fotos)} fotos RGB.",
+            message=f"Surco: armando el mapa con {len(fotos)} fotos {SENSOR_LABELS[sensor]}.",
             preset=clave,
-            sensor="rgb",
+            sensor=sensor,
             image_count=len(fotos),
             images_dir=str(carpeta_vuelo),
         )
@@ -372,10 +372,20 @@ def _ingerir_surco(project_id: str, datos: dict, resumen: dict) -> str:
     orto = trabajo / "orto.tif"
     if not orto.is_file():
         raise RuntimeError("Surco no dejó el ortomosaico")
+    multiespectral = datos.get("sensor") == "ms"
     db = SessionLocal()
     try:
-        cog = to_cog(orto, carpeta / KIND_FILES["orthomosaic"])
-        upsert_layer(db, project_id, "orthomosaic", cog, "surco_orto.tif")
+        if multiespectral:
+            # Como _ingest_multispectral de odm_worker: bandas G, R, RE, NIR en float32.
+            ordenado = normalize_multispectral(orto, carpeta / "multispectral_raw.tif")
+            try:
+                cog = to_cog(ordenado, carpeta / KIND_FILES["multispectral"])
+            finally:
+                ordenado.unlink(missing_ok=True)
+            upsert_layer(db, project_id, "multispectral", cog, "surco_multiespectral.tif")
+        else:
+            cog = to_cog(orto, carpeta / KIND_FILES["orthomosaic"])
+            upsert_layer(db, project_id, "orthomosaic", cog, "surco_orto.tif")
         try:
             apply_flight_meta(db, project_id, Path(datos["images_dir"]) if datos.get("images_dir") else None)
         except Exception:  # noqa: BLE001 - como la web: sin metadatos, el mosaico queda igual
@@ -388,6 +398,8 @@ def _ingerir_surco(project_id: str, datos: dict, resumen: dict) -> str:
     orto.unlink(missing_ok=True)
     minutos = max(1, round(resumen.get("segundos", 0) / 60))
     detalle = f" a {resumen['resolucion_cm']} cm" if resumen.get("resolucion_cm") else ""
+    if multiespectral:
+        return f"Multiespectral listo con Surco (G, R, RE, NIR){detalle}, en {minutos} min"
     return f"Ortomosaico listo con Surco{detalle}, en {minutos} min"
 
 

@@ -27,7 +27,7 @@ La web (`papa-analytics`) es la referencia. Papa Field es su versión de escrito
 | CU-06 Índices y lecturas | Igual | Salvo la ecualización (ver abajo). |
 | CU-07 Informe | Igual | Mismo `informe.py`, con TiTiler local. Página de Cultivo y puntos de muestreo. |
 | CU-08 Depósito | Igual | Mismo endpoint de subida y la misma pantalla: card "Nueva carpeta" y "Carpetas" a la izquierda, archivos de la elegida a la derecha. Se elige una carpeta de la computadora y se sube archivo por archivo. |
-| CU-09 Cosido | Igual en resultado | RGB con **Surco**, el motor propio (en 2 RUTA: 3,2 min contra 4,7 de OpenDroneMap y 0,2 m de diferencia). Multiespectral con ODM local en WSL. Trabajo en `odm_jobs`, ingesta como `odm_worker`. |
+| CU-09 Cosido | Igual en resultado | RGB con **Surco**, el motor propio (en 2 RUTA: 3,2 min contra 4,7 de OpenDroneMap y 0,2 m de diferencia). Multiespectral también con Surco (2 RUTA: 6 min, NDVI r 0,89 contra ODM, reflectancia calibrada con el sensor de sol), sin WSL. Trabajo en `odm_jobs`, ingesta como `odm_worker`. |
 | CU-10 Cultivo | Igual | Margen, exclusiones, canopia, curva del lote, diferencia, desecación, dosis con precio y Shapefile. |
 | CU-11 Muestreo | Igual, con protección | El endpoint de la web corre en otro proceso con un tope de 3 minutos. |
 

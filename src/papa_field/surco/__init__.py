@@ -53,13 +53,13 @@ def comando(trabajo: Path) -> list[str]:
     return [sys.executable, "-m", "papa_field.surco", str(trabajo)]
 
 
-def lanzar(trabajo: Path, fotos: Path, nombres: list[str], salida: Path, preset: str) -> dict:
+def lanzar(trabajo: Path, fotos: Path, nombres: list[str], salida: Path, preset: str, sensor: str = "rgb") -> dict:
     """Prepara el pedido y arranca el proceso. Intenta que quede fuera del "job" de Windows de
     la app, así sigue aunque la app se cierre (si Windows no lo permite, se corta al cerrar)."""
     trabajo.mkdir(parents=True, exist_ok=True)
     for nombre in (ESTADO, FIN, PROCESO):
         (trabajo / nombre).unlink(missing_ok=True)
-    _escribir(trabajo / PEDIDO, {"fotos": str(fotos), "nombres": nombres, "salida": str(salida), "preset": preset})
+    _escribir(trabajo / PEDIDO, {"fotos": str(fotos), "nombres": nombres, "salida": str(salida), "preset": preset, "sensor": sensor})
     _escribir(trabajo / ESTADO, {"porcentaje": 0, "texto": "Arrancando Surco…", "hora": time.time()})
     entorno = dict(os.environ)
     if not getattr(sys, "frozen", False):
@@ -172,8 +172,14 @@ def ejecutar(trabajo: Path) -> int:
     def avisar(porcentaje: int, texto: str) -> None:
         _escribir(trabajo / ESTADO, {"porcentaje": porcentaje, "texto": texto, "hora": time.time()})
 
+    if pedido.get("sensor") == "ms":
+        from papa_field.surco import multiespectral
+
+        coser = multiespectral.coser
+    else:
+        coser = motor.coser
     try:
-        resumen = motor.coser(
+        resumen = coser(
             Path(pedido["fotos"]), pedido["nombres"], Path(pedido["salida"]), trabajo / "trabajo",
             preset=pedido.get("preset", "rapido"), avisar=avisar,
         )

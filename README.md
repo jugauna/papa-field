@@ -14,7 +14,7 @@ src/papa_field/
   tiler.py           TiTiler local para las vistas previas del informe
   app.py, espacio.py la ventana (Proyectos, Depósito, espacio de trabajo)
   visor.py, render.py mapa en Web Mercator
-  cosido.py          el trabajo de cosido (tabla odm_jobs de la web): RGB con Surco, multiespectral con ODM en WSL
+  cosido.py          el trabajo de cosido (tabla odm_jobs de la web): RGB y multiespectral con Surco
   surco/             Surco, el motor de cosido propio (pycolmap + OpenCV), en un proceso aparte
   portal.py          actualizaciones y aviso de errores con el portal (papa-portal)
 scripts/             actualizar la web, migrar el formato viejo, traer proyectos del servidor
@@ -81,4 +81,4 @@ Arma `PapaField-<versión>-windows-setup.exe` (Inno Setup 6: `winget install --i
 
 Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Mediciones y prototipo: `experimentos/motor`.
 
-El multiespectral todavía se cose con OpenDroneMap en Ubuntu-24.04 (WSL): `instalador/preparar-odm.sh`.
+El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap. El camino de ODM en WSL (`instalador/preparar-odm.sh`) queda en el código pero ya no se usa.

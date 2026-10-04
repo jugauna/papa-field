@@ -1639,11 +1639,11 @@ class Espacio:
 
         def refrescar(_e=None):
             ms = cosido.SENSORES[sensor.current()][0] == "ms"
-            preset.configure(state="disabled" if ms else "readonly")
+            preset.configure(state="readonly")
             vuelo = vuelos[elegido.current()] if vuelos else None
             textos = []
             if ms:
-                textos.append("El multiespectral todavía se cose con OpenDroneMap en WSL. Se cosen las bandas sin achicar y con calibración por el sensor de sol.")
+                textos.append("Las 4 bandas se alinean entre sí y se pasan a reflectancia con el sensor de sol del dron.")
             else:
                 textos.append("Surco tarda unos 3 minutos cada 200 fotos.")
             if vuelo:
@@ -1663,21 +1663,13 @@ class Espacio:
         def mostrar_motor():
             if not ventana.winfo_exists():
                 return
-            clave = cosido.SENSORES[sensor.current()][0]
-            listo = listos[clave]
+            listo = listos["rgb"]
             if listo is None:
                 motor.configure(text="Revisando el motor…", fg=AVISO)
-            elif clave == "rgb" and listo:
-                motor.configure(text="Surco listo: corre en esta computadora, sin instalar nada más.", fg="#86efac")
-            elif clave == "rgb":
-                motor.configure(text=f"Surco no puede correr acá: {faltante.get('rgb') or 'faltan librerías'}", fg="#fca5a5")
             elif listo:
-                motor.configure(text="Motor OpenDroneMap listo en Ubuntu (WSL)", fg="#86efac")
+                motor.configure(text="Surco listo: corre en esta computadora, sin instalar nada más.", fg="#86efac")
             else:
-                motor.configure(
-                    text="Para el multiespectral hace falta OpenDroneMap en Ubuntu-24.04 (WSL): instalador\\preparar-odm.sh.",
-                    fg="#fca5a5",
-                )
+                motor.configure(text=f"Surco no puede correr acá: {faltante.get('rgb') or 'faltan librerías'}", fg="#fca5a5")
             empezar.configure(state="normal" if (listo and vuelos) else "disabled")
 
         faltante: dict[str, str | None] = {}
@@ -1685,11 +1677,6 @@ class Espacio:
         def consultar():
             faltante["rgb"] = surco.disponible()
             listos["rgb"] = faltante["rgb"] is None
-            self.app.en_ventana(mostrar_motor)
-            try:
-                listos["ms"] = cosido.motor_listo()
-            except (OSError, Exception):  # noqa: BLE001 - sin WSL
-                listos["ms"] = False
             self.app.en_ventana(mostrar_motor)
 
         refrescar()
@@ -1700,7 +1687,7 @@ class Espacio:
                 return
             vuelo = vuelos[elegido.current()]["name"]
             clave_sensor = cosido.SENSORES[sensor.current()][0]
-            clave_preset = cosido.PRESETS_SURCO[preset.current()][0] if clave_sensor == "rgb" else "rapido"
+            clave_preset = cosido.PRESETS_SURCO[preset.current()][0]
             ventana.destroy()
             self._tarea(
                 "Enviando vuelo al motor…",
