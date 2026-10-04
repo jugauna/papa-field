@@ -25,6 +25,8 @@ fi
 # El backend de la web con sus versiones, y lo propio de la desktop.
 "$py" -m pip install --quiet -r "$web/backend/requirements.txt" -r "$raiz/requirements.txt"
 "$py" -m pip install --quiet --no-deps -r "$raiz/requirements-titiler.txt"
+# Las librerías de cada paquete con nombre propio, para que PyInstaller no las mezcle.
+"$py" "$raiz/instalador/separar_dylibs.py" "$("$py" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
 commit_web="$(git -C "$web" rev-parse HEAD)"
 echo "Backend de la web: $commit_web"

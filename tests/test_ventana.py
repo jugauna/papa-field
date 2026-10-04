@@ -1,12 +1,20 @@
 """La ventana abre el último proyecto y arma todas las pantallas sin errores."""
 
 import json
+import os
+import sys
 import time
 import tkinter as tk
 
 import pytest
 
 from papa_field import api, configuracion
+
+# En la Mac sin pantalla de GitHub Actions, root.update() se queda trabado dentro de Tk (sin
+# código nuestro en la pila). En una Mac de verdad la ventana se prueba abriendo la app.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "darwin" and bool(os.environ.get("CI")), reason="Tk se traba en la Mac de CI"
+)
 
 
 @pytest.fixture(scope="module")

@@ -88,6 +88,16 @@ def lanzar(trabajo: Path, fotos: Path, nombres: list[str], salida: Path, preset:
 
 def _vivo(pid: int) -> bool:
     if sys.platform != "win32":
+        # Si es hijo de este proceso y ya terminó, queda "zombi" hasta que alguien lo recoja y
+        # os.kill(pid, 0) lo seguiría dando por vivo: se lo recoge acá.
+        try:
+            terminado, _ = os.waitpid(pid, os.WNOHANG)
+            if terminado == pid:
+                return False
+        except ChildProcessError:
+            pass  # no es hijo (lo lanzó otra sesión de la app): alcanza con kill(pid, 0)
+        except OSError:
+            return False
         try:
             os.kill(pid, 0)
         except OSError:
