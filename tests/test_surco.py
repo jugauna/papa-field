@@ -55,6 +55,13 @@ def surco_simulado(monkeypatch, fixtures, tmp_path):
         if (trabajo / "colgar").exists():
             time.sleep(60)
         shutil.copy(r"{fixtures / 'rgb.tif'}", pedido["salida"])
+        if pedido.get("sensor", "rgb") == "rgb":  # el DSM de los puntos, como el motor real
+            import rasterio
+            with rasterio.open(pedido["salida"]) as orto:
+                perfil = {{k: orto.profile[k] for k in ("driver", "width", "height", "crs", "transform")}}
+                alturas = orto.read(1).astype("float32") / 10 + 30
+            with rasterio.open(Path(pedido["salida"]).with_name("dsm.tif"), "w", count=1, dtype="float32", nodata=-9999, **perfil) as dsm:
+                dsm.write(alturas, 1)
         resumen = {{"fotos": len(pedido["nombres"]), "segundos": 150, "resolucion_cm": 6.9}}
         (trabajo / "fin.json").write_text(json.dumps({{"codigo": 0, "resumen": resumen}}), encoding="utf-8")
     """), encoding="utf-8")
@@ -94,9 +101,11 @@ def test_rgb_va_con_surco_y_el_resultado_entra_al_proyecto(surco_simulado, fixtu
     final = cosido.revisar(proyecto.id)
     assert final["status"] == "completed"
     assert "Surco" in final["message"] and "6.9 cm" in final["message"]
-    assert "orthomosaic" in [capa.kind for capa in api.proyecto(proyecto.id).layers]
+    assert "modelo de superficie" in final["message"]
+    assert {"orthomosaic", "dsm"} <= {capa.kind for capa in api.proyecto(proyecto.id).layers}
     # Lo intermedio se borra; queda el registro.
     assert not (cosido._carpeta_surco(proyecto.id) / "orto.tif").exists()
+    assert not (cosido._carpeta_surco(proyecto.id) / "dsm.tif").exists()
 
 
 def test_cancelar_surco(surco_simulado, fixtures):

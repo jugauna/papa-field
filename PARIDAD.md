@@ -10,7 +10,7 @@ La web (`papa-analytics`) es la referencia. Papa Field es su versión de escrito
 |---|---|
 | Cálculo, reglas y API | `web/backend/app` **tal cual** (submódulo de git). La desktop no copia ni porta lógica: llama a las funciones de los endpoints en el mismo proceso (`src/papa_field/api.py`), sin HTTP. |
 | Base de datos | `papa.db` en la carpeta local, con el esquema de las migraciones de Alembic de la web (`init_db()` al arrancar). Mismas tablas que el servidor. |
-| Configuración | Por entorno, como el servidor: `DATA_DIR` y `DATABASE_URL` apuntan a `%LOCALAPPDATA%\Papa Field`. Las rutas de los rásters salen de `settings.projects_dir`. |
+| Configuración | Por entorno, como el servidor: `DATA_DIR` y `DATABASE_URL` apuntan a `%LOCALAPPDATA%\Papa Field` (en Mac, `~/Library/Application Support/Papa Field`). Las rutas de los rásters salen de `settings.projects_dir`. |
 | Cálculos largos | `services/background.py` y la tabla `tasks`. La ventana consulta la tarea como el frontend. |
 | Errores para la persona | `HTTPException` y `app.core.errors.UserError`, mostrados tal cual. |
 | Vistas previas del informe | TiTiler 0.18.5 local (la versión del servidor) en `127.0.0.1`. Lee los COG del disco con `path_dependency`. |

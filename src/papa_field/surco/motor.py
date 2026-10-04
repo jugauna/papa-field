@@ -512,6 +512,53 @@ def modelar_suelo(rec: pycolmap.Reconstruction, celda: float, reloj: Reloj):
     return suelo, (x0, y1, celda)
 
 
+NODATA_DSM = -9999.0
+
+
+def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, reloj: Reloj, celda: float = 1.0) -> bool:
+    """DSM con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto (que también
+    sale de los puntos dispersos): mediana de alturas por celda, huecos chicos rellenados con
+    la vecina y sin dato lejos de los puntos. Alturas sobre el elipsoide, como el .MRK."""
+    puntos = np.array([p.xyz for p in rec.points3D.values() if p.track.length() >= 3 and p.error < 2.0], dtype=np.float64)
+    if len(puntos) < 100:
+        return False
+    x0, y1 = puntos[:, 0].min(), puntos[:, 1].max()
+    ancho = int(math.ceil((puntos[:, 0].max() - x0) / celda)) + 1
+    alto = int(math.ceil((y1 - puntos[:, 1].min()) / celda)) + 1
+    col = ((puntos[:, 0] - x0) / celda).astype(int)
+    fila = ((y1 - puntos[:, 1]) / celda).astype(int)
+    claves = fila * ancho + col
+    orden = np.lexsort((puntos[:, 2], claves))
+    unicas, inicio, cuenta = np.unique(claves[orden], return_index=True, return_counts=True)
+    zs = puntos[orden, 2]
+    alturas = np.full((alto, ancho), np.nan, np.float32)
+    alturas.flat[unicas] = [zs[i + c // 2] for i, c in zip(inicio, cuenta)]
+    # Sin dato a más de 4 m del punto más cercano: fuera del vuelo no se inventa relieve.
+    vacio = np.isnan(alturas).astype(np.uint8)
+    lejos = cv2.distanceTransform(vacio, cv2.DIST_L2, 5) * celda > 4.0
+    relleno = alturas.copy()
+    for _ in range(int(4.0 / celda) + 1):
+        faltan = np.isnan(relleno)
+        if not faltan.any():
+            break
+        tmp = np.where(faltan, -1e9, relleno).astype(np.float32)
+        dil = cv2.dilate(tmp, np.ones((3, 3), np.uint8))
+        nuevos = faltan & (dil > -1e8)
+        relleno[nuevos] = dil[nuevos]
+    relleno = np.where(np.isnan(relleno), np.nanmedian(alturas), relleno).astype(np.float32)
+    dsm = cv2.GaussianBlur(cv2.medianBlur(relleno, 3), (0, 0), sigmaX=0.8) + origen[2]
+    dsm[lejos] = NODATA_DSM
+    perfil = dict(
+        driver="GTiff", width=ancho, height=alto, count=1, dtype="float32", crs=f"EPSG:{epsg}", nodata=NODATA_DSM,
+        transform=from_origin(origen[0] + x0, origen[1] + y1, celda, celda),
+        tiled=True, blockxsize=256, blockysize=256, compress="deflate", predictor=3,
+    )
+    with rasterio.open(salida, "w", **perfil) as destino:
+        destino.write(dsm, 1)
+    reloj.etapa(f"modelo de superficie {ancho}x{alto} a {celda:g} m ({len(puntos)} puntos)")
+    return True
+
+
 def altura(suelo, geo, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     x0, y1, celda = geo
     mx = ((xs - x0) / celda - 0.5).astype(np.float32)
@@ -909,5 +956,7 @@ def coser(fotos: Path, nombres: list[str], salida: Path, trabajo: Path, preset: 
     res = round(u.gsd * opciones["veces_gsd"], 4)
     reloj.fase(74, f"Armando el ortomosaico a {res * 100:.1f} cm…")
     ortomosaico(u.rec, fotos, u.suelo, u.geo, u.origen, u.epsg, res, salida, reloj, trabajo, fundir=True)
+    reloj.fase(97, "Armando el modelo de superficie…")
+    con_dsm = superficie(u.rec, u.origen, u.epsg, salida.with_name("dsm.tif"), reloj)
     reloj.fase(99, "Ortomosaico listo")
-    return resumen(nombres, u, res, reloj)
+    return {**resumen(nombres, u, res, reloj), "dsm": con_dsm}

@@ -189,8 +189,63 @@ def bajar(ultima: dict, avance=None) -> Path:
 
 
 def puede_instalar() -> bool:
-    """Solo la app instalada (.exe) se reemplaza sola. La copia de desarrollo se actualiza con git."""
-    return getattr(sys, "frozen", False) and sys.platform == "win32"
+    """Solo la app instalada (.exe o Papa Field.app) se reemplaza sola. La copia de desarrollo
+    se actualiza con git."""
+    if not getattr(sys, "frozen", False):
+        return False
+    if sys.platform == "darwin":
+        return _app_mac() is not None
+    return sys.platform == "win32"
+
+
+def _app_mac() -> Path | None:
+    """La carpeta Papa Field.app donde está el ejecutable (Contents/MacOS/Papa Field)."""
+    for padre in Path(sys.executable).resolve().parents:
+        if padre.suffix == ".app":
+            return padre
+    return None
+
+
+SCRIPT_MAC = """#!/bin/bash
+log="{log}"
+anotar() {{ echo "$(date +%Y-%m-%dT%H:%M:%S) $1" >> "$log"; }}
+anotar "Arrancó {marca}"
+for _ in $(seq 240); do kill -0 {pid} 2>/dev/null || break; sleep 0.5; done
+nuevo="{carpeta}/nuevo"
+rm -rf "$nuevo" && mkdir -p "$nuevo"
+if ditto -x -k "{zip}" "$nuevo" && [ -d "$nuevo/Papa Field.app" ]; then
+  xattr -dr com.apple.quarantine "$nuevo/Papa Field.app" 2>/dev/null
+  rm -rf "{app}.anterior"
+  if mv "{app}" "{app}.anterior" && mv "$nuevo/Papa Field.app" "{app}"; then
+    rm -rf "{app}.anterior"
+    anotar "Instalada"
+  else
+    anotar "No se pudo reemplazar la app"
+  fi
+else
+  anotar "No se pudo abrir el paquete"
+fi
+[ -d "{app}" ] || mv "{app}.anterior" "{app}"
+rm -rf "$nuevo"
+open "{app}"
+"""
+
+
+def _instalar_mac(archivo: Path) -> None:
+    """Como en Windows, pero sin instalador: un bash aparte espera a que se cierre la app,
+    cambia Papa Field.app por la del .zip (si algo falla, deja la anterior) y la abre."""
+    if archivo.suffix.lower() != ".zip":
+        raise ErrorPortal(f"El paquete no es una app de Mac: {archivo.name}")
+    marca = uuid.uuid4().hex
+    log = carpeta_datos() / "actualizacion.log"
+    script = carpeta_descargas() / "instalar.sh"
+    script.write_text(
+        SCRIPT_MAC.format(log=log, marca=marca, pid=os.getpid(), carpeta=carpeta_descargas(), zip=archivo, app=_app_mac()),
+        encoding="utf-8",
+    )
+    subprocess.Popen(["/bin/bash", str(script)], start_new_session=True, close_fds=True)  # noqa: S603
+    if not _arranco(log, marca):
+        raise ErrorPortal(f"No se pudo empezar la instalación. Cerrá Papa Field y abrí el paquete: {archivo}")
 
 
 TAREA = "PapaField-actualizar"
@@ -217,6 +272,9 @@ def instalar(archivo: Path) -> None:
     Si no avisa, no hay que cerrar la app: se levanta ErrorPortal con el camino del instalador."""
     if not puede_instalar():
         raise ErrorPortal(f"Esta copia no se instala sola. La versión quedó en {archivo}")
+    if sys.platform == "darwin":
+        _instalar_mac(archivo)
+        return
     if archivo.suffix.lower() != ".exe":
         raise ErrorPortal(f"El paquete no es un instalador: {archivo.name}")
     marca = uuid.uuid4().hex

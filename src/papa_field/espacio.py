@@ -16,6 +16,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from papa_field import api, cosido, render, surco
+from papa_field.rutas import abrir
 from papa_field.visor import CapaVista, Visor
 
 from app.services.downloads import download_name  # noqa: E402  (api ya preparó el path)
@@ -34,6 +35,7 @@ from papa_field.widgets import (
     TARJETA,
     TENUE,
     TEXTO,
+    Boton,
     Desplazable,
     boton,
     centrar,
@@ -510,7 +512,7 @@ class Espacio:
         boton(acciones, "Importar ortomosaico", lambda: self.importar("orthomosaic")).pack(fill="x", pady=2)
         boton(acciones, "Importar DSM", lambda: self.importar("dsm")).pack(fill="x", pady=2)
         boton(acciones, "Ajustar al ortomosaico", self.ajustar_mapa).pack(fill="x", pady=2)
-        tk.Button(
+        Boton(
             acciones,
             text="Usar mosaico de prueba",
             command=self.muestra,
@@ -708,7 +710,7 @@ class Espacio:
         paletas.pack(fill="x", padx=12)
         for posicion, (clave, texto) in enumerate(COLORMAPS):
             elegido = clave == self.colormap
-            b = tk.Button(
+            b = Boton(
                 paletas,
                 text=texto,
                 command=lambda c=clave: self._set_vista(colormap=c),
@@ -1539,18 +1541,14 @@ class Espacio:
             self.app.estado.set(f"Informe guardado: {ruta}")
             self.recargar()
             if messagebox.askyesno("Informe", f"Quedó guardado en\n{ruta}\n\n¿Abrirlo ahora?", parent=self.root):
-                import os
-
-                os.startfile(ruta)  # noqa: S606
+                abrir(ruta)
 
         self._tarea_web("Generando PDF…", lambda: api.pedir_informe(project_id, **campos), listo, "Error PDF")
 
     def abrir_carpeta(self) -> None:
-        import os
-
         from app.core.config import settings
 
-        os.startfile(settings.projects_dir / self.project.id)  # noqa: S606
+        abrir(settings.projects_dir / self.project.id)
 
     # --- diálogos ------------------------------------------------------------------------
 

@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import sys
 import queue
 import threading
 import tkinter as tk
@@ -20,6 +21,7 @@ from rasterio.transform import from_bounds
 from shapely.geometry import shape
 
 from papa_field import geo, render, teselas
+from papa_field.widgets import FUENTE
 
 FONDO = (16, 20, 16, 255)
 # Colores y opacidades de zonas de MapCanvas.tsx (zones-fill / zones-line).
@@ -572,7 +574,7 @@ class Visor:
 
     def _etiqueta(self, x: float, y: float, texto: str) -> None:
         c = self.canvas
-        item = c.create_text(x, y, text=texto, fill="#ffffff", font=("Segoe UI", 9, "bold"), tags="dibujo")
+        item = c.create_text(x, y, text=texto, fill="#ffffff", font=(FUENTE, 9, "bold"), tags="dibujo")
         caja = c.bbox(item)
         if caja:
             fondo = c.create_rectangle(caja[0] - 4, caja[1] - 2, caja[2] + 4, caja[3] + 2, fill="#111113", outline="", tags="dibujo")
@@ -598,9 +600,9 @@ class Visor:
         c.create_line(x, y - 5, x, y + 3, fill="#f3f3f3", width=2, tags="dibujo")
         c.create_line(x + largo, y - 5, x + largo, y + 3, fill="#f3f3f3", width=2, tags="dibujo")
         texto = f"{metros / 1000:g} km" if metros >= 1000 else f"{metros:g} m"
-        c.create_text(x + largo / 2, y - 11, text=texto, fill="#f3f3f3", font=("Segoe UI", 9), tags="dibujo")
+        c.create_text(x + largo / 2, y - 11, text=texto, fill="#f3f3f3", font=(FUENTE, 9), tags="dibujo")
         if self.satelital:
-            c.create_text(ancho - 6, alto - 4, text="Esri", anchor="se", fill="#d4d4d8", font=("Segoe UI", 8), tags="dibujo")
+            c.create_text(ancho - 6, alto - 4, text="Esri", anchor="se", fill="#d4d4d8", font=(FUENTE, 8), tags="dibujo")
 
     # --- mouse ----------------------------------------------------------------------
 
@@ -682,7 +684,11 @@ class Visor:
             self._dibujar_vectores()
 
     def _rueda(self, evento: tk.Event) -> None:
-        factor = 1 / 1.25 if evento.delta > 0 else 1.25
+        if sys.platform == "darwin":
+            # El trackpad manda muchos eventos chicos por gesto: zoom proporcional a cada uno.
+            factor = 1.04 ** -max(-10, min(10, evento.delta))
+        else:
+            factor = 1 / 1.25 if evento.delta > 0 else 1.25
         mx, my = self.a_mercator(evento.x, evento.y)
         self.res = min(20000.0, max(0.005, self.res * factor))
         ancho, alto = self._tamano()

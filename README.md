@@ -19,11 +19,11 @@ src/papa_field/
   portal.py          actualizaciones y aviso de errores con el portal (papa-portal)
 scripts/             actualizar la web, migrar el formato viejo, traer proyectos del servidor
 tests/
-instalador/          construir.ps1, preparar-odm.sh, icono
+instalador/          construir.ps1 (Windows), construir-mac.sh (Mac), icono
 iniciar.pyw          abre la app con el Python del entorno
 ```
 
-Los datos quedan en `%LOCALAPPDATA%\Papa Field`, con la forma de `data/` del servidor: `papa.db`, `projects/<id>/` (COG), `incoming/<vuelo>/` (Depósito), `reports/`.
+Los datos quedan en `%LOCALAPPDATA%\Papa Field` (en Mac, `~/Library/Application Support/Papa Field`), con la forma de `data/` del servidor: `papa.db`, `projects/<id>/` (COG), `incoming/<vuelo>/` (Depósito), `reports/`.
 
 ## Entorno
 
@@ -77,8 +77,12 @@ powershell -ExecutionPolicy Bypass -File instalador\construir.ps1
 
 Arma `PapaField-<versión>-windows-setup.exe` (Inno Setup 6: `winget install --id JRSoftware.InnoSetup --scope user`) en `%LOCALAPPDATA%\Papa Field\paquete` y lo instala. Se instala para el usuario, sin administrador, y queda en **Configuración → Aplicaciones → Aplicaciones instaladas**, desde donde se desinstala; al desinstalar pregunta si borrar también los proyectos (por defecto no). Con `-SoloConstruir` solo arma el instalador. Con `-Publicar` lo copia a `P:\portal\versiones` para publicarlo en el portal. Para revisar una instalación: `"Papa Field.exe" --autoprueba` (deja `autoprueba.txt` en la carpeta de datos). Si el Control inteligente de aplicaciones de Windows bloquea el `.exe` sin firma, `iniciar.pyw` abre igual. Para repartirlo hace falta un certificado de firma de código.
 
+### Mac
+
+`instalador/construir-mac.sh [--autoprueba]` arma `Papa Field.app` y `PapaField-<versión>-macos.zip` en `paquete-mac/`. Tiene que correr en una Mac: sin una a mano, GitHub Actions lo hace (**Actions → Mac → Run workflow**, `.github/workflows/mac.yml`) en una Mac con Apple Silicon, con las pruebas y la autoprueba de la app armada, y deja el .zip como artefacto. El submódulo privado de la web se baja con una llave de solo lectura (secreto `WEB_DEPLOY_KEY`). El .zip se publica en el portal como plataforma Mac; "Buscar actualización" cambia `Papa Field.app` por la nueva y la abre. Sin firma de Apple, la primera vez hay que abrirla desde **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente**.
+
 ## Cosido con Surco
 
-Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Mediciones y prototipo: `experimentos/motor`.
+Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL ni OpenDroneMap. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Además del ortomosaico deja un modelo de superficie (DSM) a 1 m con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto. Mediciones y prototipo: `experimentos/motor`.
 
-El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap. El camino de ODM en WSL (`instalador/preparar-odm.sh`) queda en el código pero ya no se usa.
+El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap.

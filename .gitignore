@@ -6,3 +6,5 @@ dist/
 *.spec
 .pytest_cache/
 .venv-motor/
+paquete-mac/
+.venv-mac/

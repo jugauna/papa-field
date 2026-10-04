@@ -1,2 +1,4 @@
 # Los scripts de WSL tienen que quedar con LF aunque se clone en Windows.
 *.sh text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf

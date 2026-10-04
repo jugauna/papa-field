@@ -72,6 +72,7 @@ def lanzar(trabajo: Path, fotos: Path, nombres: list[str], salida: Path, preset:
         proceso = subprocess.Popen(
             comando(trabajo), stdout=registro, stderr=subprocess.STDOUT, env=entorno,
             creationflags=base | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True,
+            start_new_session=sys.platform != "win32",  # en Mac sigue aunque se cierre la app
         )
         aparte = True
     except OSError:

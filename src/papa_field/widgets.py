@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -17,7 +18,8 @@ AZUL = "#0284c7"
 VERDE = "#3c8f46"
 PELIGRO = "#c4564e"
 AVISO = "#e2c14a"
-FUENTE = "Segoe UI"
+# En Mac, Helvetica Neue: Segoe UI no existe y Tk caería en una fuente de ancho fijo.
+FUENTE = "Helvetica Neue" if sys.platform == "darwin" else "Segoe UI"
 
 
 def estilo_ttk(root: tk.Tk) -> None:
@@ -44,8 +46,44 @@ def estilo_ttk(root: tk.Tk) -> None:
     estilo.map("Vertical.TScrollbar", background=[("active", "#52525b")])
 
 
+class _BotonMac(tk.Label):
+    """En Mac, tk.Button ignora el color de fondo (lo dibuja el sistema) y los botones quedaban
+    blancos sobre el tema oscuro. Una etiqueta que responde al clic se ve igual que en Windows."""
+
+    def __init__(self, padre: tk.Misc, command=None, **opciones) -> None:
+        self._comando = command
+        super().__init__(padre, **opciones)
+        self.bind("<Button-1>", lambda _e: self.invoke())
+        self.bind("<Enter>", lambda _e: self._sobre(True))
+        self.bind("<Leave>", lambda _e: self._sobre(False))
+
+    def _sobre(self, dentro: bool) -> None:
+        if str(super().cget("state")) != "disabled":
+            super().configure(state="active" if dentro else "normal")
+
+    def invoke(self):
+        if self._comando and str(super().cget("state")) != "disabled":
+            return self._comando()
+        return None
+
+    def configure(self, cnf=None, **opciones):
+        if "command" in opciones:
+            self._comando = opciones.pop("command")
+        return super().configure(cnf, **opciones)
+
+    config = configure
+
+    def cget(self, clave: str):
+        return self._comando if clave == "command" else super().cget(clave)
+
+    __getitem__ = cget
+
+
+Boton = _BotonMac if sys.platform == "darwin" else tk.Button
+
+
 def boton(padre: tk.Misc, texto: str, comando, fondo: str = TARJETA, frente: str = TEXTO, **extra) -> tk.Button:
-    return tk.Button(
+    return Boton(
         padre,
         text=texto,
         command=comando,
@@ -158,7 +196,9 @@ class Desplazable:
 
     def _rueda(self, evento: tk.Event) -> None:
         if self.canvas.winfo_exists():
-            self.canvas.yview_scroll(int(-evento.delta / 120), "units")
+            # Windows manda 120 por muesca; Mac, pasos chicos (1, 2, 3…) del trackpad o la rueda.
+            pasos = -evento.delta if sys.platform == "darwin" else int(-evento.delta / 120)
+            self.canvas.yview_scroll(pasos, "units")
 
     def limpiar(self) -> None:
         for hijo in self.interior.winfo_children():

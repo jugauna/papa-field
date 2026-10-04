@@ -1,0 +1,47 @@
+# Arma Papa Field.app en una Mac de GitHub (Apple Silicon), corre las pruebas y la autoprueba de
+# la app armada, y deja PapaField-<versión>-macos.zip como artefacto para publicar en el portal.
+# Se corre a mano (Actions → Mac → Run workflow): los minutos de Mac en repos privados cuentan x10.
+name: Mac
+
+on:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Backend de la web (submódulo privado, con la llave de solo lectura)
+        env:
+          LLAVE: ${{ secrets.WEB_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$LLAVE" > ~/.ssh/web && chmod 600 ~/.ssh/web
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/web -o StrictHostKeyChecking=accept-new"
+          git -c url."git@github.com:".insteadOf="https://github.com/" submodule update --init
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Armar la app
+        run: PYTHON=python instalador/construir-mac.sh
+
+      - name: Pruebas
+        run: |
+          .venv-mac/bin/python -m pip install --quiet pytest
+          .venv-mac/bin/python -m pytest -q
+
+      - name: Autoprueba de la app armada
+        run: |
+          "paquete-mac/dist/Papa Field.app/Contents/MacOS/Papa Field" --autoprueba || true
+          cat "$HOME/Library/Application Support/Papa Field/autoprueba.txt"
+          grep -q "Todo bien" "$HOME/Library/Application Support/Papa Field/autoprueba.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: papa-field-macos
+          path: paquete-mac/PapaField-*-macos.zip
+          retention-days: 30

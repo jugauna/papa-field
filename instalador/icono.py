@@ -61,7 +61,24 @@ def escribir_icono(destino: Path) -> None:
     destino.write_bytes(cabecera + directorio + blobs)
 
 
+def escribir_icns(destino: Path) -> None:
+    """El ícono de Mac: cada tamaño es un PNG con su código de 4 letras."""
+    tipos = (("icp4", 16), ("icp5", 32), ("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024))
+    pngs: dict[int, bytes] = {}
+    cuerpo = bytearray()
+    for tipo, lado in tipos:
+        png = pngs.setdefault(lado, _png(lado))
+        cuerpo.extend(tipo.encode("ascii") + struct.pack(">I", 8 + len(png)) + png)
+    destino.write_bytes(b"icns" + struct.pack(">I", 8 + len(cuerpo)) + cuerpo)
+
+
 if __name__ == "__main__":
-    salida = Path(__file__).with_name("papa-field.ico")
-    escribir_icono(salida)
+    import sys
+
+    if "--mac" in sys.argv:
+        salida = Path(__file__).with_name("papa-field.icns")
+        escribir_icns(salida)
+    else:
+        salida = Path(__file__).with_name("papa-field.ico")
+        escribir_icono(salida)
     print(salida)

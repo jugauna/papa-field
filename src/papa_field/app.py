@@ -48,6 +48,10 @@ def main() -> None:
     # Como el lifespan del backend: esquema con Alembic y tareas cortadas marcadas como fallidas.
     backend.iniciar()
     root = tk.Tk()
+    if sys.platform == "darwin":
+        # Tk en Mac cuenta 72 puntos por pulgada y en Windows 96: sin esto, todas las letras
+        # quedan un cuarto más chicas. Retina lo resuelve el sistema.
+        root.tk.call("tk", "scaling", 96 / 72)
     Aplicacion(root)
     root.mainloop()
 
