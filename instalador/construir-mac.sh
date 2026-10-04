@@ -25,6 +25,8 @@ fi
 # El backend de la web con sus versiones, y lo propio de la desktop.
 "$py" -m pip install --quiet -c "$raiz/instalador/versiones.txt" -r "$web/backend/requirements.txt" -r "$raiz/requirements.txt"
 "$py" -m pip install --quiet --no-deps -c "$raiz/instalador/versiones.txt" -r "$raiz/requirements-titiler.txt"
+# pystac viene partido en pystac-core y pystac-ext-*: esos sí con sus dependencias.
+"$py" -m pip install --quiet -c "$raiz/instalador/versiones.txt" pystac
 # Las librerías de cada paquete con nombre propio, para que PyInstaller no las mezcle.
 "$py" "$raiz/instalador/separar_dylibs.py" "$("$py" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
