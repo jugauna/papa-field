@@ -30,6 +30,34 @@ def _muestreo_simple(api, project_id: str) -> list[dict]:
     return api.puntos_muestreo(project_id, 3)
 
 
+def _surco(temporal: Path) -> str:
+    """Las librerías del motor cargan y el proceso aparte (--surco) arranca y contesta. Sin fotos,
+    tiene que terminar diciendo que falta el pedido: un cosido real tarda minutos."""
+    from papa_field import surco
+
+    falta = surco.disponible()
+    if falta:
+        raise RuntimeError(f"Surco no carga: {falta}")
+    import cv2
+    import pycolmap
+
+    trabajo = temporal / "surco"
+    trabajo.mkdir()
+    import subprocess
+
+    import os
+    import sys
+
+    entorno = dict(os.environ)
+    if not getattr(sys, "frozen", False):
+        entorno["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    subprocess.run(surco.comando(trabajo), check=False, timeout=120, env=entorno, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    fin = surco._leer(trabajo / surco.FIN)
+    if not fin or "pedido" not in fin.get("mensaje", ""):
+        raise RuntimeError(f"El proceso de Surco no contestó como se esperaba: {fin}")
+    return f"pycolmap {pycolmap.__version__}, OpenCV {cv2.__version__}, proceso aparte responde"
+
+
 def main() -> int:
     from papa_field.rutas import carpeta_datos
 
@@ -75,6 +103,7 @@ def main() -> int:
         # (ver PARIDAD.md). Se prueba con zonas simples: lo que importa es el proceso aparte.
         otro = api.crear_proyecto("Autoprueba muestreo")
         pasos.append(("Muestreo en proceso aparte", f"{len(_muestreo_simple(api, otro.id))} puntos"))
+        pasos.append(("Surco: motor y proceso aparte", _surco(temporal)))
         for nombre, valor in pasos:
             lineas.append(f"OK  {nombre}: {valor}")
         lineas.append(f"Todo bien en {time.time() - inicio:.1f} s")
