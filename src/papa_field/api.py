@@ -100,8 +100,22 @@ def importar_raster(project_id: str, ruta: Path, kind: str):
 
 
 def mosaico_de_prueba(project_id: str):
-    """POST /projects/{id}/rasters/sample"""
-    return _llamar(api_projects.create_sample, project_id, titiler=None, _=USUARIO)
+    """Ortomosaico y DSM sintéticos (services/sample_raster.py), solo para la autoprueba y los
+    tests. Ya no hay botón ni endpoint: con un clic pisaba el ortomosaico real de un proyecto."""
+    from app.core.config import settings
+    from app.services.cog import project_dir
+    from app.services.layers import upsert_layer
+    from app.services.sample_raster import write_sample_field
+
+    db = SessionLocal()
+    try:
+        rgb, dsm = write_sample_field(project_dir(settings.data_dir, project_id))
+        upsert_layer(db, project_id, "orthomosaic", rgb, "muestra_ortomosaico.tif")
+        upsert_layer(db, project_id, "dsm", dsm, "muestra_dsm.tif")
+        db.commit()
+    finally:
+        db.close()
+    return proyecto(project_id)
 
 
 def generar_indices(project_id: str, kinds: list[str]):

@@ -600,6 +600,7 @@ class Aplicacion:
         ).pack(anchor="w", padx=14, pady=(8, 0))
         nota(ventana, "El clima del vuelo lo busca el backend de la web en Open-Meteo, como en el servidor.", ancho=440)
         self._seccion_portal(ventana)
+        para_web = self._seccion_nodo(ventana)
         errores = tk.BooleanVar(value=bool(self.config.get("enviar_errores", True)))
         tk.Checkbutton(
             ventana,
@@ -624,6 +625,8 @@ class Aplicacion:
                 enviar_errores=errores.get(),
             )
             backend.actualizar_configuracion()
+            if para_web is not None:
+                self._aplicar_nodo(para_web.get())
             ventana.destroy()
             if self.espacio is not None:
                 self.espacio.visor.set_satelital(satelital.get())
@@ -632,6 +635,56 @@ class Aplicacion:
         boton(botones, "Cancelar", ventana.destroy).pack(side="right")
         boton(botones, "Guardar", guardar, fondo=BLANCO, frente="#111111").pack(side="right", padx=(0, 8))
         centrar(ventana)
+
+    # --- cosido para la web (Surco con la API de NodeODM) ---------------------------------------
+
+    def _seccion_nodo(self, ventana) -> tk.BooleanVar | None:
+        """Solo en Windows: la Yoga cose para la web (papa-analytics) con Surco en el puerto 3001."""
+        if sys.platform != "win32":
+            return None
+        from papa_field import nodo
+
+        etiqueta(ventana, "COSIDO PARA LA WEB", tam=8).pack(fill="x", padx=18, pady=(12, 2))
+        estado = etiqueta(ventana, "Revisando…", fg=TENUE, tam=8, wraplength=440)
+        estado.pack(fill="x", padx=18)
+        activo = tk.BooleanVar(value=nodo.arranca_con_windows())
+        tk.Checkbutton(
+            ventana,
+            text="Coser para Papa Analytics desde esta computadora (arranca con Windows)",
+            variable=activo,
+            bg=PANEL,
+            fg=TEXTO,
+            activebackground=PANEL,
+            activeforeground=TEXTO,
+            selectcolor=TARJETA,
+        ).pack(anchor="w", padx=14, pady=(4, 0))
+        nota(ventana, "La web le manda las fotos por la red local al puerto 3001, como a NodeODM. La primera vez Windows pregunta si deja pasar a Python: permitilo en redes privadas.", ancho=440)
+
+        def revisar():
+            motor = nodo.contesta()
+            texto = {
+                "surco": ("Surco para la web: prendido en el puerto 3001.", "#86efac"),
+                "odm": ("El puerto 3001 lo usa NodeODM (Docker). Para usar Surco: docker compose --profile odm stop nodeodm", AVISO),
+                "": ("Surco para la web: apagado.", TENUE),
+            }.get(motor, (f"El puerto 3001 lo usa otro programa ({motor}).", AVISO))
+            self.en_ventana(lambda: estado.winfo_exists() and estado.configure(text=texto[0], fg=texto[1]))
+
+        threading.Thread(target=revisar, daemon=True).start()
+        return activo
+
+    def _aplicar_nodo(self, activo: bool) -> None:
+        from papa_field import nodo
+
+        try:
+            nodo.arrancar_con_windows(activo)
+            if activo:
+                nodo.encender()
+            else:
+                nodo.apagar()
+        except RuntimeError as exc:
+            self.error.set(str(exc))
+            return
+        self.estado.set("Surco cose para la web desde esta computadora" if activo else "Surco para la web apagado")
 
     # --- portal: actualizaciones y errores -----------------------------------------------------
 

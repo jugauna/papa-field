@@ -2,7 +2,7 @@
 
 La web (`papa-analytics`) es la referencia. Papa Field es su versión de escritorio: el mismo backend, en una sola computadora y sin servidor.
 
-**Web en uso:** submódulo `web/` en `6e09271` (2026-10-03, Depósito con carpetas a la izquierda y archivos a la derecha).
+**Web en uso:** submódulo `web/` en `79a8603` (2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto y Surco como motor de la web).
 
 ## Cómo está armada
 
@@ -35,7 +35,6 @@ La web (`papa-analytics`) es la referencia. Papa Field es su versión de escrito
 
 - **Sin login ni roles**: la desktop la usa una persona.
 - **Muestreo en un proceso aparte con tope de tiempo**: mismos puntos, pero si no termina se corta (ver abajo).
-- **"Usar mosaico de prueba"** aparece solo si el proyecto todavía no tiene ortomosaico (ver el problema 4 de la web).
 - **Ecualización del histograma**: la desktop colorea en forma continua según la distribución; la web probablemente deja casi todo transparente (ver abajo).
 - **Extras**: actualizaciones y aviso de errores con el portal (`papa-portal`), "Ver avance del cosido", Configuración (organización y contacto del informe, mapa satelital) y `--autoprueba`.
 
@@ -46,13 +45,16 @@ elegir una zona tocándola en el mapa y mover o sumar sus vértices, como `MapCa
 
 ## Problemas de la web
 
-Abiertos:
-1. **El muestreo se cuelga y llena la memoria con zonas muy salpicadas** (`muestreo.py`, `geom.buffer(-INSET_M)`). Se reproduce con el mosaico de prueba → VARI → Detectar lote → Generar zonas → Muestreo. Pasó los 11 GB de RAM.
-2. **La ecualización del histograma deja casi todo transparente**: `rasterStyle.ts` arma 17 colores y rio-tiler 6.8 (TiTiler 0.18.5) colorea solo esos 17 de 256 valores (probado).
-3. `ProjectOut.field_name` nunca se completa en `_project_out`. Hoy no molesta: el frontend lee el lote de Cultivo.
-4. **"Crear mosaico de prueba" pisa el ortomosaico y el DSM reales sin confirmar** (`LayerPanel.tsx`, siempre visible; `POST /rasters/sample` hace `upsert_layer` de los dos). Así se perdieron los de LOTE OTAMENDI en el servidor el 30/09: sus COG pesan exactamente lo mismo que los del mosaico de prueba (239.899 y 7.818 bytes).
+Abiertos: ninguno.
 
-Corregidos en la web: el interruptor del satelital que no se aplicaba mientras bajaban teselas (`aa71995`, `4f0d3a2`; el mapa de la desktop no lo tenía), las zonas que no aparecían si cargaban antes que el mapa (`230b36b`) y la fecha y el clima tomados de otro vuelo (`42b987f`).
+Corregidos en la web el 2026-10-04 (`5520017`, `057cd52`, `3bc70af`, `79a8603`):
+1. **El muestreo llenaba la memoria con zonas salpicadas**: la grilla de candidatos de `spread_points` se calculaba con el área de la zona sobre su caja; pocos parches chicos en puntas de un lote grande pedían miles de millones de puntos. Ahora tiene tope (200 mil).
+2. **La ecualización dejaba casi todo transparente**: el colormap tenía 17 de los 256 valores (TiTiler lo usa como tabla exacta). Ahora van los 256, sobre el rango elegido.
+3. **`field_name` del proyecto** ahora sale con el lote guardado.
+4. **"Crear mosaico de prueba" pisaba el ortomosaico y el DSM reales sin confirmar** (así se perdió LOTE OTAMENDI en el servidor el 30/09): se quitó el botón y el endpoint, en la web y en la desktop.
+5. **Cosido de la web con Surco**: la web detecta el motor en `/info` (`odm_engine()`) y con Surco no achica las fotos.
+
+Corregidos antes: el interruptor del satelital que no se aplicaba mientras bajaban teselas (`aa71995`, `4f0d3a2`; el mapa de la desktop no lo tenía), las zonas que no aparecían si cargaban antes que el mapa (`230b36b`) y la fecha y el clima tomados de otro vuelo (`42b987f`).
 
 ## Actualizar
 

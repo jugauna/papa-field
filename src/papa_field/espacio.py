@@ -515,23 +515,6 @@ class Espacio:
         boton(acciones, "Importar ortomosaico", lambda: self.importar("orthomosaic")).pack(fill="x", pady=2)
         boton(acciones, "Importar DSM", lambda: self.importar("dsm")).pack(fill="x", pady=2)
         boton(acciones, "Ajustar al ortomosaico", self.ajustar_mapa).pack(fill="x", pady=2)
-        if self.capa("orthomosaic"):
-            # Con un ortomosaico real no se ofrece: el mosaico de prueba lo reemplaza junto con el
-            # DSM, sin confirmar. Así se perdió el de LOTE OTAMENDI en la web (30/09).
-            return
-        Boton(
-            acciones,
-            text="Usar mosaico de prueba",
-            command=self.muestra,
-            bg=PANEL,
-            fg=TENUE,
-            activebackground=PANEL,
-            activeforeground=TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(FUENTE, tam_letra(8)),
-        ).pack(fill="x", pady=(4, 0))
 
     # --- herramientas y dibujo -------------------------------------------------------------
 
@@ -1284,16 +1267,6 @@ class Espacio:
             lambda: api.importar_raster(self.project.id, Path(archivo), kind),
             lambda _r: self.recargar(despues=lambda: self.set_visible(kind, True)),
             "Error al importar",
-        )
-
-    def muestra(self) -> None:
-        if self.capa("orthomosaic"):
-            self.app.error.set("Este proyecto ya tiene ortomosaico: el de prueba lo reemplazaría.")
-            return
-        self._tarea(
-            "Generando mosaico de prueba…",
-            lambda: api.mosaico_de_prueba(self.project.id),
-            lambda _r: self.recargar(),
         )
 
     def generar_zonas(self) -> None:

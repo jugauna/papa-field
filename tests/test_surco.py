@@ -42,33 +42,6 @@ def test_orientacion_de_la_camara():
     assert motor.diferencia_angular(-102, 78) == pytest.approx(180)
 
 
-@pytest.fixture
-def surco_simulado(monkeypatch, fixtures, tmp_path):
-    """Reemplaza el proceso de Surco por uno que avisa avance y deja un ortomosaico real."""
-    guion = tmp_path / "surco_falso.py"
-    guion.write_text(textwrap.dedent(f"""
-        import json, shutil, sys, time
-        from pathlib import Path
-        trabajo = Path(sys.argv[1])
-        pedido = json.loads((trabajo / "pedido.json").read_text(encoding="utf-8"))
-        (trabajo / "estado.json").write_text(json.dumps({{"porcentaje": 40, "texto": "Ubicando las cámaras…"}}), encoding="utf-8")
-        if (trabajo / "colgar").exists():
-            time.sleep(60)
-        shutil.copy(r"{fixtures / 'rgb.tif'}", pedido["salida"])
-        if pedido.get("sensor", "rgb") == "rgb":  # el DSM de los puntos, como el motor real
-            import rasterio
-            with rasterio.open(pedido["salida"]) as orto:
-                perfil = {{k: orto.profile[k] for k in ("driver", "width", "height", "crs", "transform")}}
-                alturas = orto.read(1).astype("float32") / 10 + 30
-            with rasterio.open(Path(pedido["salida"]).with_name("dsm.tif"), "w", count=1, dtype="float32", nodata=-9999, **perfil) as dsm:
-                dsm.write(alturas, 1)
-        resumen = {{"fotos": len(pedido["nombres"]), "segundos": 150, "resolucion_cm": 6.9}}
-        (trabajo / "fin.json").write_text(json.dumps({{"codigo": 0, "resumen": resumen}}), encoding="utf-8")
-    """), encoding="utf-8")
-    monkeypatch.setattr(surco, "comando", lambda trabajo: [sys.executable, str(guion), str(trabajo)])
-    return guion
-
-
 def _vuelo_en_deposito(fixtures) -> str:
     nombre = api.crear_vuelo("2026-09-18-surco")["name"]
     for foto in (fixtures / "vuelo").iterdir():

@@ -83,6 +83,11 @@ Arma `PapaField-<versión>-windows-setup.exe` (Inno Setup 6: `winget install --i
 
 ## Cosido con Surco
 
+### Para la web (Papa Analytics)
+
+`python -m papa_field.nodo` (en la app: **Configuración → Cosido para la web**) es Surco con la API de NodeODM en el puerto 3001: la web (`NODEODM_URL` en server1) le manda las fotos por la red local y baja el `all.zip` como de NodeODM. Cose de a una tarea, las guarda en `<datos>/nodo` y borra las de más de 3 días. La opción deja un acceso directo en la carpeta Inicio de Windows para que arranque solo. Reemplaza al NodeODM en Docker: los dos no pueden usar el mismo puerto.
+
+
 Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL ni OpenDroneMap. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Además del ortomosaico deja un modelo de superficie (DSM) a 1 m con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto. Mediciones y prototipo: `experimentos/motor`.
 
 El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap.
