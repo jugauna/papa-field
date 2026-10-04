@@ -155,7 +155,8 @@ def comparar_flann(base: Path, trabajo: Path, posiciones, epsg: int, vecinas: in
 
 
 def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj: Reloj, puntos: int = 8000, vecinas: int = 20,
-               posiciones=None, epsg: int = 0, flann: bool = True, calibracion=None) -> pycolmap.Reconstruction:
+               posiciones=None, epsg: int = 0, flann: bool = True, calibracion=None, incremental: bool = False):
+    """Devuelve el modelo y si ya quedó ajustado con el GPS (camino en un solo paso)."""
     base = trabajo / "base.db"
     if base.exists():
         base.unlink()
@@ -177,6 +178,8 @@ def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj:
         escribir_posiciones(base, posiciones, epsg, origen_local(posiciones, epsg), reloj)
     if calibracion:
         usar_calibracion(base, calibracion["params"], reloj)
+    elif (fabrica := calibracion_de_fabrica(fotos / nombres[0])) is not None:
+        usar_calibracion(base, fabrica, reloj, "calibración de fábrica del XMP (primer vuelo de este dron)")
     if flann and posiciones:
         comparar_flann(base, trabajo, posiciones, epsg, vecinas, reloj)
     else:
@@ -185,6 +188,11 @@ def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj:
         cercanas.ignore_z = True
         pycolmap.match_spatial(str(base), matching_options=cercanas)
         reloj.etapa("pares por GPS")
+    if posiciones and flann and not incremental:
+        rec = aerotriangular_global(base, fotos, trabajo, reloj)
+        if rec.num_reg_images() >= 0.9 * len(nombres) and rec.num_points3D() > 1000:
+            return rec, True
+        print("  el camino en un solo paso no alcanzó: vuelvo al método incremental", flush=True)
     opciones = pycolmap.IncrementalPipelineOptions()
     opciones.use_prior_position = True
     opciones.multiple_models = False
@@ -204,7 +212,7 @@ def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj:
     reloj.etapa("aerotriangulación")
     if not modelos:
         raise SystemExit("No se pudo armar la aerotriangulación (pocos puntos en común).")
-    return max(modelos.values(), key=lambda r: r.num_reg_images())
+    return max(modelos.values(), key=lambda r: r.num_reg_images()), False
 
 
 CALIBRACIONES = Path.home() / "AppData" / "Local" / "PapaMotor" / "calibraciones.json"
@@ -242,16 +250,16 @@ def guardar_calibracion(clave: str, rec: pycolmap.Reconstruction) -> None:
     CALIBRACIONES.write_text(json.dumps(datos, indent=2), encoding="utf-8")
 
 
-def usar_calibracion(base: Path, params, reloj: Reloj) -> None:
+def usar_calibracion(base: Path, params, reloj: Reloj, texto: str = "lente calibrada de vuelos anteriores") -> None:
     db = pycolmap.Database(str(base))
     for camara in db.read_all_cameras():
         camara.params = np.array(params)
         db.update_camera(camara)
     db.close()
-    reloj.etapa("lente calibrada de vuelos anteriores")
+    reloj.etapa(texto)
 
 
-def ajustar_con_gps(rec: pycolmap.Reconstruction, base: Path, reloj: Reloj, vueltas: int = 2) -> None:
+def ajustar_con_gps(rec: pycolmap.Reconstruction, base: Path, reloj: Reloj, vueltas: int = 2, iteraciones: int = 50) -> None:
     """Ajuste global final con el GPS de cada foto como restricción fuerte. En un vuelo largo y
     angosto el modelo incremental se arquea (en 2 RUTA, 90 m de altura en la punta): con todas
     las fotos atadas a su GPS, la curvatura se corrige y la lente se recalibra."""
@@ -267,7 +275,7 @@ def ajustar_con_gps(rec: pycolmap.Reconstruction, base: Path, reloj: Reloj, vuel
     opciones.refine_focal_length = True
     opciones.refine_extra_params = True
     opciones.refine_principal_point = False
-    opciones.solver_options.max_num_iterations = 50
+    opciones.solver_options.max_num_iterations = iteraciones
     previo = pycolmap.PosePriorBundleAdjustmentOptions()
     previo.use_robust_loss_on_prior_position = False
     for vuelta in range(vueltas):
@@ -278,6 +286,155 @@ def ajustar_con_gps(rec: pycolmap.Reconstruction, base: Path, reloj: Reloj, vuel
         ajustador.solve()
         rec.filter_all_points3D(4.0, 1.5) if hasattr(rec, "filter_all_points3D") else None
     reloj.etapa(f"ajuste global con GPS ({len(previas)} fotos, {vueltas} vueltas)")
+
+
+# --- aerotriangulación en un solo paso ----------------------------------------------------
+
+XMP_RE = {
+    c: re.compile(rb'drone-dji:' + c.encode() + rb'="([^"]*)"')
+    for c in ("GimbalYawDegree", "GimbalPitchDegree", "GimbalRollDegree", "DewarpData")
+}
+MIN_PUNTOS = 50
+
+
+def leer_xmp(ruta: Path) -> dict[str, str]:
+    datos = ruta.read_bytes()[:300000]
+    return {c: m.group(1).decode() for c, r in XMP_RE.items() if (m := r.search(datos))}
+
+
+def calibracion_de_fabrica(ruta: Path) -> list[float] | None:
+    """DewarpData del XMP de DJI ("fecha;fx,fy,dx,dy,k1,k2,p1,p2,k3", dx/dy desde el centro)
+    pasado a los parámetros OPENCV de COLMAP. Sirve de partida en el primer vuelo de un dron."""
+    from PIL import Image
+
+    texto = leer_xmp(ruta).get("DewarpData")
+    if not texto or ";" not in texto:
+        return None
+    try:
+        fx, fy, dx, dy, k1, k2, p1, p2 = (float(v) for v in texto.split(";", 1)[1].split(",")[:8])
+    except ValueError:
+        return None
+    with Image.open(ruta) as foto:
+        ancho, alto = foto.size
+    return [fx, fy, ancho / 2 + dx, alto / 2 + dy, k1, k2, p1, p2]
+
+
+def rotacion_camara(yaw: float, pitch: float) -> np.ndarray:
+    """Mundo (este, norte, arriba) → cámara de COLMAP (x derecha, y abajo, z hacia adelante).
+    yaw: rumbo desde el norte, en sentido horario; pitch: -90 es mirar para abajo."""
+    psi, theta = math.radians(yaw), math.radians(pitch)
+    adelante = np.array([math.sin(psi), math.cos(psi), 0.0])
+    derecha = np.array([math.cos(psi), -math.sin(psi), 0.0])
+    z = math.cos(theta) * adelante + math.sin(theta) * np.array([0.0, 0.0, 1.0])
+    return np.vstack([derecha, np.cross(z, derecha), z])
+
+
+def diferencia_angular(a: float, b: float) -> float:
+    return abs((a - b + 180) % 360 - 180)
+
+
+def rumbos_medidos(db: pycolmap.Database, previas: dict, pares: list[tuple[int, int]]) -> dict[int, float]:
+    """Rumbo de cada foto medido con las fotos mismas: entre dos vecinas con la misma orientación,
+    los puntos en común se corren en la imagen al revés del avance, y el GPS dice hacia dónde se
+    avanzó. No depende del rumbo del gimbal del XMP, que en algunas pasadas viene invertido 180°."""
+    estimaciones: dict[int, list[float]] = {}
+    for a, b in pares:
+        if a not in previas or b not in previas:
+            continue
+        coincidencias = db.read_two_view_geometry(a, b).inlier_matches
+        if len(coincidencias) < 30:
+            continue
+        pa = db.read_keypoints(a)[coincidencias[:, 0], :2].astype(np.float32)
+        pb = db.read_keypoints(b)[coincidencias[:, 1], :2].astype(np.float32)
+        afin, _ = cv2.estimateAffinePartial2D(pa, pb)
+        if afin is None or abs(math.degrees(math.atan2(afin[1, 0], afin[0, 0]))) > 20:
+            continue  # orientaciones distintas (pasadas opuestas o giro): no sirve para medir
+        for i, j, pi, pj in ((a, b, pa, pb), (b, a, pb, pa)):
+            d = (pj - pi).mean(axis=0)
+            delta = np.array(previas[j].position) - np.array(previas[i].position)
+            if math.hypot(delta[0], delta[1]) < 3:
+                continue
+            # d_x = k(-ΔE·cos ψ + ΔN·sin ψ), d_y = k(ΔE·sin ψ + ΔN·cos ψ)
+            kc, ks = np.linalg.solve(np.array([[-delta[0], delta[1]], [delta[1], delta[0]]]), d)
+            estimaciones.setdefault(i, []).append(math.atan2(ks, kc))
+    return {
+        i: math.degrees(math.atan2(np.mean(np.sin(a)), np.mean(np.cos(a)))) for i, a in estimaciones.items()
+    }
+
+
+def armar_modelo(base: Path, fotos: Path, pares_txt: Path, reloj: Reloj):
+    """Modelo con todas las cámaras ubicadas desde el arranque: posición del GPS y rumbo medido
+    (afinado con el del gimbal cuando coincide). Devuelve también las poses de partida."""
+    db = pycolmap.Database(str(base))
+    rec = pycolmap.Reconstruction()
+    for camara in db.read_all_cameras():
+        rec.add_camera(camara)
+    for rig in db.read_all_rigs():
+        rec.add_rig(rig)
+    imagenes = {im.image_id: im for im in db.read_all_images()}
+    previas = {i: db.read_pose_prior(i) for i in imagenes if db.exists_pose_prior(i)}
+    nombre_a_id = {im.name: i for i, im in imagenes.items()}
+    pares = [tuple(nombre_a_id[n] for n in linea.split()) for linea in pares_txt.read_text(encoding="utf-8").splitlines()]
+    medidos = rumbos_medidos(db, previas, pares)
+    poses: dict[int, pycolmap.Rigid3d] = {}
+    invertidos = 0
+    for frame in db.read_all_frames():
+        imagen = imagenes[next(iter(frame.data_ids)).id]
+        if imagen.image_id not in previas:
+            continue
+        xmp = leer_xmp(fotos / imagen.name)
+        gimbal = float(xmp.get("GimbalYawDegree", 0))
+        rumbo = gimbal
+        if imagen.image_id in medidos:
+            # El gimbal es más preciso: se usa si coincide con lo medido (o invertido 180°).
+            mejor = min((gimbal, gimbal + 180), key=lambda c: diferencia_angular(c, medidos[imagen.image_id]))
+            rumbo = mejor if diferencia_angular(mejor, medidos[imagen.image_id]) < 25 else medidos[imagen.image_id]
+            invertidos += mejor != gimbal
+        R = rotacion_camara(rumbo, float(xmp.get("GimbalPitchDegree", -90)))
+        pose = pycolmap.Rigid3d(pycolmap.Rotation3d(R), -R @ np.array(previas[imagen.image_id].position))
+        frame.rig_from_world = pose
+        poses[frame.frame_id] = pose
+        rec.add_frame(frame)
+        imagen.frame_id = frame.frame_id
+        rec.add_image(imagen)
+        rec.register_frame(frame.frame_id)
+    db.close()
+    reloj.etapa(f"cámaras ubicadas por GPS y rumbo medido ({rec.num_reg_images()} fotos; gimbal invertido en {invertidos})")
+    return rec, poses
+
+
+def triangular_sobre_poses(rec, base: Path, fotos: Path, salida: Path, error_px: float, angulo: float):
+    opciones = pycolmap.IncrementalPipelineOptions()
+    opciones.triangulation.create_max_angle_error = angulo
+    opciones.triangulation.continue_max_angle_error = angulo
+    opciones.triangulation.merge_max_reproj_error = error_px
+    opciones.triangulation.complete_max_reproj_error = error_px
+    opciones.mapper.filter_max_reproj_error = error_px
+    salida.mkdir(parents=True, exist_ok=True)
+    return pycolmap.triangulate_points(rec, str(base), str(fotos), str(salida), clear_points=True, options=opciones, refine_intrinsics=False)
+
+
+def reponer_sueltas(rec: pycolmap.Reconstruction, poses: dict, reloj: Reloj) -> None:
+    """Fotos con muy pocos puntos (giros, bordes) quedan sueltas en el ajuste y se desvían:
+    vuelven a la posición del GPS y al rumbo de partida."""
+    repuestas = 0
+    for imagen in rec.images.values():
+        vistos = sum(1 for p in imagen.points2D if p.has_point3D())
+        if vistos < MIN_PUNTOS and imagen.frame_id in poses:
+            rec.frame(imagen.frame_id).rig_from_world = poses[imagen.frame_id]
+            repuestas += 1
+    reloj.etapa(f"fotos con menos de {MIN_PUNTOS} puntos devueltas al GPS: {repuestas}")
+
+
+def aerotriangular_global(base: Path, fotos: Path, trabajo: Path, reloj: Reloj):
+    """Cámaras ubicadas por GPS y rumbo, una triangulación y un ajuste corto con el GPS como
+    restricción. En 2 RUTA: 63 s contra 287 s del método incremental, y sin curvatura."""
+    rec, poses = armar_modelo(base, fotos, trabajo / "pares.txt", reloj)
+    rec = triangular_sobre_poses(rec, base, fotos, trabajo / "sfm" / "triangulado", error_px=16.0, angulo=4.0)
+    reloj.etapa(f"triangulación sobre las poses ({rec.num_points3D()} puntos)")
+    ajustar_con_gps(rec, base, reloj, vueltas=1, iteraciones=25)
+    reponer_sueltas(rec, poses, reloj)
+    return rec
 
 
 def cam_desde_mundo(imagen) -> pycolmap.Rigid3d:
@@ -415,59 +572,62 @@ def repartir(rec, imagenes, suelo, geo, caja, gruesa: float, reloj: Reloj):
     return asignada, vistas, (ga, gh)
 
 
-def viñeteo(fotos: Path, imagenes, reloj: Reloj) -> np.ndarray:
+HILOS = os.cpu_count() or 4
+
+
+def viñeteo(fotos: Path, imagenes, reloj: Reloj):
     """Cuánto oscurece la lente hacia las esquinas: el promedio de todas las fotos, suavizado.
-    El suelo cambia de foto a foto y se compensa; lo que queda es la caída de la lente."""
-    suma = None
-    for imagen in imagenes:
-        chica = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_REDUCED_COLOR_8).astype(np.float32)
-        suma = chica if suma is None else suma + chica
-    promedio = cv2.GaussianBlur(suma / len(imagenes), (0, 0), sigmaX=suma.shape[1] / 20)
+    El suelo cambia de foto a foto y se compensa; lo que queda es la caída de la lente.
+    Devuelve también las fotos a 1/8, para no volver a leerlas al igualar el brillo."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(HILOS) as hilos:
+        chicas = list(hilos.map(lambda im: cv2.imread(str(fotos / im.name), cv2.IMREAD_REDUCED_COLOR_8), imagenes))
+    suma = np.zeros(chicas[0].shape, np.float64)
+    for chica in chicas:
+        suma += chica
+    promedio = cv2.GaussianBlur((suma / len(chicas)).astype(np.float32), (0, 0), sigmaX=suma.shape[1] / 20)
     alto, ancho = promedio.shape[:2]
     centro = promedio[alto * 2 // 5 : alto * 3 // 5, ancho * 2 // 5 : ancho * 3 // 5].mean(axis=(0, 1))
-    plano = np.clip(promedio / centro, 0.4, 1.2)
+    plano = np.clip(promedio / centro, 0.4, 1.2).astype(np.float32)
     reloj.etapa(f"viñeteo de la lente (esquinas al {plano[:alto // 10, :ancho // 10].mean() * 100:.0f} % del centro)")
-    return plano  # BGR, a 1/8 de la foto
+    return plano, chicas  # BGR, a 1/8 de la foto
 
 
-def igualar_brillo(fotos: Path, imagenes, vistas, reloj: Reloj, plano: np.ndarray, paso: int = 4) -> np.ndarray:
+def igualar_brillo(imagenes, vistas, chicas, plano, reloj: Reloj, paso: int = 4, vecinas: int = 15) -> np.ndarray:
     """Ganancia por foto y por canal para que las fotos coincidan donde se superponen
     (mínimos cuadrados sobre el logaritmo de los colores, tirando suavemente hacia 1)."""
-    muestras: dict[int, list[tuple[int, np.ndarray]]] = {}
-    for indice, imagen in enumerate(imagenes):
+    n = len(imagenes)
+    muestras = []
+    for indice in range(n):
         celdas, pix = vistas[indice]
-        if len(celdas) == 0:
-            continue
         elegidas = celdas % paso == 0  # una de cada `paso` celdas, la misma para todas las fotos
         celdas, pix = celdas[elegidas], pix[elegidas]
-        chica = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_REDUCED_COLOR_8)
-        chica = cv2.blur(chica, (5, 5)).astype(np.float32) / cv2.resize(plano, (chica.shape[1], chica.shape[0]))
+        chica = cv2.blur(chicas[indice], (5, 5)).astype(np.float32) / cv2.resize(plano, (chicas[indice].shape[1], chicas[indice].shape[0]))
         u = np.clip((pix[:, 0] / 8).astype(int), 0, chica.shape[1] - 1)
         v = np.clip((pix[:, 1] / 8).astype(int), 0, chica.shape[0] - 1)
-        colores = chica[v, u][:, ::-1] + 1.0  # BGR → RGB, sin ceros para el logaritmo
-        for celda, color in zip(celdas.tolist(), np.log(colores)):
-            muestras.setdefault(celda, []).append((indice, color))
-    pares: dict[tuple[int, int], list] = {}
-    for lista in muestras.values():
-        for i in range(len(lista)):
-            for j in range(i + 1, len(lista)):
-                (a, ca), (b, cb) = lista[i], lista[j]
-                if a > b:
-                    (a, ca), (b, cb) = (b, cb), (a, ca)
-                acumulado = pares.setdefault((a, b), [np.zeros(3), 0])
-                acumulado[0] += ca - cb
-                acumulado[1] += 1
-    n = len(imagenes)
+        colores = np.log(chica[v, u][:, ::-1] + 1.0)  # BGR → RGB, sin ceros para el logaritmo
+        orden = np.argsort(celdas)
+        muestras.append((celdas[orden], colores[orden]))
+    centros = np.array([im.projection_center()[:2] for im in imagenes])
     filas, valores, pesos = [], [], []
-    for (a, b), (suma, cuenta) in pares.items():
-        if cuenta < 20:
-            continue
-        fila = np.zeros(n)
-        fila[a], fila[b] = 1.0, -1.0
-        filas.append(fila)
-        # g_a · c_a = g_b · c_b  →  log g_a − log g_b = log c_b − log c_a = −(suma / cuenta)
-        valores.append(-suma / cuenta)
-        pesos.append(math.sqrt(cuenta))
+    vistos = set()
+    for a in range(n):
+        for b in np.argsort(((centros - centros[a]) ** 2).sum(axis=1))[1 : vecinas + 1]:
+            par = (min(a, int(b)), max(a, int(b)))
+            if par in vistos:
+                continue
+            vistos.add(par)
+            (ca, la), (cb, lb) = muestras[par[0]], muestras[par[1]]
+            _, ia, ib = np.intersect1d(ca, cb, assume_unique=True, return_indices=True)
+            if len(ia) < 20:
+                continue
+            fila = np.zeros(n)
+            fila[par[0]], fila[par[1]] = 1.0, -1.0
+            filas.append(fila)
+            # g_a · c_a = g_b · c_b  →  log g_a − log g_b = log c_b − log c_a
+            valores.append((lb[ib] - la[ia]).mean(axis=0))
+            pesos.append(math.sqrt(len(ia)))
     if not filas:
         return np.ones((n, 3))
     pesos = np.array(pesos)
@@ -482,7 +642,10 @@ def igualar_brillo(fotos: Path, imagenes, vistas, reloj: Reloj, plano: np.ndarra
 
 def pintar_fundido(rec, fotos: Path, imagenes, asignada, vistas, ganancia, plano, suelo, geo, caja, gruesa, res, perfil, salida: Path, trabajo: Path, reloj: Reloj, fundido_m: float = 3.0) -> None:
     """Cada foto pinta su zona con peso 1 y sigue fundido_m metros dentro de las vecinas con un
-    peso que baja hasta 0: las costuras quedan como transiciones suaves y no como cortes."""
+    peso que baja hasta 0: las costuras quedan como transiciones suaves y no como cortes.
+    Las fotos se proyectan en varios hilos; la suma al mapa se hace en este."""
+    from concurrent.futures import ThreadPoolExecutor
+
     x0, y0, x1, y1 = caja
     gh, ga = asignada.shape
     ancho, alto = perfil["width"], perfil["height"]
@@ -490,49 +653,57 @@ def pintar_fundido(rec, fotos: Path, imagenes, asignada, vistas, ganancia, plano
     margen = int(math.ceil(fundido_m / gruesa))
     suma = np.lib.format.open_memmap(trabajo / "suma.npy", mode="w+", dtype=np.float32, shape=(3, alto, ancho))
     peso_total = np.lib.format.open_memmap(trabajo / "peso.npy", mode="w+", dtype=np.float32, shape=(alto, ancho))
-    plano_completo = None
-    for indice, imagen in enumerate(imagenes):
+
+    def proyectar_foto(indice: int):
+        imagen = imagenes[indice]
         filas, cols = np.nonzero(asignada == indice)
         if filas.size == 0:
-            continue
-        # Ventana gruesa: la zona de la foto más el margen de fundido.
+            return None
         gf0, gf1 = max(0, filas.min() - margen), min(gh, filas.max() + 1 + margen)
         gc0, gc1 = max(0, cols.min() - margen), min(ga, cols.max() + 1 + margen)
         propia = (asignada[gf0:gf1, gc0:gc1] == indice).astype(np.uint8)
         distancia = cv2.distanceTransform(1 - propia, cv2.DIST_L2, 5) * gruesa  # metros fuera de su zona
         peso_grueso = np.clip(1.0 - distancia / fundido_m, 0.0, 1.0).astype(np.float32)
-        visibles = np.zeros((gh, ga), bool).ravel()
+        visibles = np.zeros(gh * ga, bool)
         visibles[vistas[indice][0]] = True
         peso_grueso *= visibles.reshape(gh, ga)[gf0:gf1, gc0:gc1]
         if not peso_grueso.any():
-            continue
+            return None
         c0, c1 = int(gc0 * escala), min(ancho, int(math.ceil(gc1 * escala)))
         f0, f1 = int(gf0 * escala), min(alto, int(math.ceil(gf1 * escala)))
-        # Peso a resolución final (interpolado) y solo donde vale algo.
         peso = cv2.resize(peso_grueso, (c1 - c0, f1 - f0), interpolation=cv2.INTER_LINEAR)
         usar = peso > 0.001
         if not usar.any():
-            continue
+            return None
         xs = x0 + (np.arange(c0, c1) + 0.5) * res
         ys = y1 - (np.arange(f0, f1) + 0.5) * res
         mx, my = np.meshgrid(xs, ys)
         mz = altura(suelo, geo, mx, my)
         pix, dentro_foto = proyectar(rec, imagen, np.stack([mx[usar], my[usar], mz[usar]], axis=1))
         foto = cv2.imread(str(fotos / imagen.name), cv2.IMREAD_COLOR)
-        if plano_completo is None or plano_completo.shape[:2] != foto.shape[:2]:
-            plano_completo = cv2.resize(plano, (foto.shape[1], foto.shape[0]), interpolation=cv2.INTER_LINEAR)
-        foto = np.clip(foto.astype(np.float32) / plano_completo, 0, 255)
         mapa_x = np.full(usar.shape, -1, np.float32)
         mapa_y = np.full(usar.shape, -1, np.float32)
         mapa_x[usar], mapa_y[usar] = pix[:, 0] - 0.5, pix[:, 1] - 0.5
         color = cv2.remap(foto, mapa_x, mapa_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        # La corrección de la lente, solo sobre lo que se usa (el plano a 1/8 es suave).
+        lente = cv2.remap(plano, mapa_x / 8, mapa_y / 8, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         valido = np.zeros(usar.shape, bool)
         valido[usar] = dentro_foto
         w = np.where(valido, peso, 0.0).astype(np.float32)
+        aporte = np.empty((3,) + w.shape, np.float32)
         for banda, canal in ((0, 2), (1, 1), (2, 0)):
-            suma[banda, f0:f1, c0:c1] += color[..., canal] * ganancia[indice, banda] * w
-        peso_total[f0:f1, c0:c1] += w
-    reloj.etapa(f"fotos fundidas en las costuras ({fundido_m:.0f} m)")
+            aporte[banda] = color[..., canal] / np.maximum(lente[..., canal], 0.05) * ganancia[indice, banda] * w
+        return f0, f1, c0, c1, aporte, w
+
+    with ThreadPoolExecutor(HILOS) as hilos:
+        for inicio in range(0, len(imagenes), HILOS * 2):  # de a tandas, para no llenar la memoria
+            for resultado in hilos.map(proyectar_foto, range(inicio, min(len(imagenes), inicio + HILOS * 2))):
+                if resultado is None:
+                    continue
+                f0, f1, c0, c1, aporte, w = resultado
+                suma[:, f0:f1, c0:c1] += aporte
+                peso_total[f0:f1, c0:c1] += w
+    reloj.etapa(f"fotos fundidas en las costuras ({fundido_m:.0f} m, {HILOS} hilos)")
 
     with rasterio.open(salida, "w", **perfil) as destino:
         destino.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
@@ -565,8 +736,9 @@ def ortomosaico(rec, fotos: Path, suelo, geo, origen, epsg: int, res: float, sal
     ancho, alto = int(math.ceil((x1 - x0) / res)), int(math.ceil((y1 - y0) / res))
     gruesa = 0.5
     asignada, vistas, (ga, gh) = repartir(rec, imagenes, suelo, geo, (x0, y0, x1, y1), gruesa, reloj)
-    plano = viñeteo(fotos, imagenes, reloj)
-    ganancia = igualar_brillo(fotos, imagenes, vistas, reloj, plano)
+    plano, chicas = viñeteo(fotos, imagenes, reloj)
+    ganancia = igualar_brillo(imagenes, vistas, chicas, plano, reloj)
+    del chicas
 
     perfil = dict(
         driver="GTiff", width=ancho, height=alto, count=4, dtype="uint8", crs=f"EPSG:{epsg}",
@@ -624,13 +796,14 @@ def main() -> None:
     parser.add_argument("fotos", type=Path)
     parser.add_argument("salida", type=Path)
     parser.add_argument("--res", type=float, default=0.0683)
-    parser.add_argument("--lado", type=int, default=2000)
+    parser.add_argument("--lado", type=int, default=1200)
     parser.add_argument("--trabajo", type=Path, default=None)
     parser.add_argument("--sin-fundir", action="store_true", help="cortar las costuras en vez de fundirlas")
     parser.add_argument("--reusar", action="store_true", help="usar la aerotriangulación guardada en trabajo/sfm/0")
+    parser.add_argument("--incremental", action="store_true", help="aerotriangulación incremental de COLMAP (más lenta)")
     parser.add_argument("--comparador-colmap", action="store_true", help="usar el comparador de COLMAP en vez de FLANN")
-    parser.add_argument("--puntos", type=int, default=8000, help="puntos SIFT por foto")
-    parser.add_argument("--vecinas", type=int, default=20, help="fotos vecinas (por GPS) con las que se compara cada una")
+    parser.add_argument("--puntos", type=int, default=4000, help="puntos SIFT por foto")
+    parser.add_argument("--vecinas", type=int, default=10, help="fotos vecinas (por GPS) con las que se compara cada una")
     args = parser.parse_args()
     trabajo = args.trabajo or args.salida.parent / "trabajo"
     trabajo.mkdir(parents=True, exist_ok=True)
@@ -648,10 +821,13 @@ def main() -> None:
         clave = clave_camara(args.fotos, nombres[0])
         calibracion = leer_calibracion(clave)
         print(f"  cámara: {clave} · {'calibración guardada' if calibracion else 'sin calibrar todavía'}", flush=True)
-        rec = triangular(args.fotos, nombres, trabajo, args.lado, reloj, args.puntos, args.vecinas,
-                         posiciones=posiciones, epsg=epsg, flann=not args.comparador_colmap, calibracion=calibracion)
-        ajustar_con_gps(rec, trabajo / "base.db", reloj, vueltas=1 if calibracion else 2)
+        rec, ajustado = triangular(args.fotos, nombres, trabajo, args.lado, reloj, args.puntos, args.vecinas,
+                                   posiciones=posiciones, epsg=epsg, flann=not args.comparador_colmap,
+                                   calibracion=calibracion, incremental=args.incremental)
+        if not ajustado:
+            ajustar_con_gps(rec, trabajo / "base.db", reloj, vueltas=1 if calibracion else 2)
         guardar_calibracion(clave, rec)
+        guardada.mkdir(parents=True, exist_ok=True)
         rec.write(str(guardada))  # --reusar arranca del modelo ya ajustado
     print(f"  fotos ubicadas: {rec.num_reg_images()} de {len(nombres)} · puntos: {rec.num_points3D()}", flush=True)
     origen = georreferenciar(rec, posiciones, epsg, reloj)

@@ -27,3 +27,26 @@ Field, la DLL que viaje dentro de la app se firma junto con el resto.
 
 La carpeta tiene las fotos RGB `*_D.JPG` y el `.MRK` de DJI. Referencia para comparar (2 RUTA,
 219 fotos RGB): OpenDroneMap con el preset "rápido" tardó 4 min 42 s y dio 6,8 cm de resolución.
+
+## Cómo funciona
+
+1. Puntos SIFT con las fotos a 1.200 px (COLMAP).
+2. El GPS del `.MRK` entra como restricción, en metros y con su precisión.
+3. Lente: la calibración guardada para ese modelo de cámara o, en el primer vuelo, la de fábrica
+   (`DewarpData` del XMP de DJI). Se guarda en `%LOCALAPPDATA%\PapaMotor\calibraciones.json`.
+4. Pares de fotos vecinas por GPS con FLANN de OpenCV; COLMAP los verifica.
+5. Aerotriangulación en un solo paso: cada cámara arranca en su GPS y con el rumbo **medido con las
+   fotos** (el desplazamiento de los puntos entre fotos vecinas contra el avance del GPS). El rumbo
+   del gimbal del XMP viene invertido 180° en algunas pasadas, así que solo se usa para afinar.
+   Después, una triangulación y un ajuste global corto con el GPS. `--incremental` usa el método
+   incremental de COLMAP (4 veces más lento y se arquea en vuelos largos).
+6. Suelo suave, cada lugar con la foto más vertical que lo ve (hasta ~35°), viñeteo de la lente
+   corregido, brillo igualado entre fotos y costuras fundidas en 3 m, en varios hilos.
+
+## Resultados en 2 RUTA
+
+| | Tiempo | Contra OpenDroneMap |
+|---|---|---|
+| Primer prototipo (incremental, 8.000 puntos, 20 vecinas) | 58 min | 4 a 9 m, con curvatura |
+| Primer vuelo de un dron (calibración de fábrica, 1.600 px) | 4,0 min | 0,6 m de mediana |
+| Vuelo siguiente (calibración guardada, 1.200 px) | **3,2 min** | **0,2 m de mediana** (0,6 m máx.) |
