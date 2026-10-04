@@ -29,19 +29,23 @@ jobs:
       - name: Armar la app
         run: PYTHON=python instalador/construir-mac.sh
 
-      - name: Pruebas
-        run: |
-          .venv-mac/bin/python -m pip install --quiet pytest
-          .venv-mac/bin/python -m pytest -q
-
       - name: Autoprueba de la app armada
+        timeout-minutes: 10
         run: |
           "paquete-mac/dist/Papa Field.app/Contents/MacOS/Papa Field" --autoprueba || true
           cat "$HOME/Library/Application Support/Papa Field/autoprueba.txt"
           grep -q "Todo bien" "$HOME/Library/Application Support/Papa Field/autoprueba.txt"
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: papa-field-macos
           path: paquete-mac/PapaField-*-macos.zip
           retention-days: 30
+
+      - name: Pruebas
+        if: always()
+        timeout-minutes: 20
+        run: |
+          .venv-mac/bin/python -m pip install --quiet pytest pytest-timeout
+          .venv-mac/bin/python -m pytest -v --timeout=180 -o faulthandler_timeout=170
