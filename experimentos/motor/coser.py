@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import shutil
 import time
@@ -72,7 +73,89 @@ def epsg_utm(lat: float, lon: float) -> int:
 # --- aerotriangulación ---------------------------------------------------------------------
 
 
-def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj: Reloj, puntos: int = 8000, vecinas: int = 20) -> pycolmap.Reconstruction:
+def escribir_posiciones(base: Path, posiciones, epsg: int, origen: np.ndarray, reloj: Reloj,
+                        sigma_xy: float = 2.0, sigma_z: float = 3.0) -> None:
+    """El GPS de cada foto como restricción del ajuste, en metros locales (UTM menos un origen) y
+    con su precisión. COLMAP las lee del EXIF en grados y sin precisión, y así no las usa: el
+    modelo quedaba abombado (alturas de cámara 30 m fuera del GPS)."""
+    a_utm = Transformer.from_crs(4326, epsg, always_xy=True)
+    covarianza = np.diag([sigma_xy**2, sigma_xy**2, sigma_z**2])
+    db = pycolmap.Database(str(base))
+    db.clear_pose_priors()  # las que COLMAP leyó del EXIF (grados, sin precisión)
+    escritas = 0
+    for imagen in db.read_all_images():
+        m = NUMERO_RE.search(imagen.name)
+        if not m or int(m.group(1)) not in posiciones:
+            continue
+        lat, lon, alt = posiciones[int(m.group(1))]
+        este, norte = a_utm.transform(lon, lat)
+        previa = pycolmap.PosePrior(
+            np.array([este - origen[0], norte - origen[1], alt - origen[2]]),
+            covarianza,
+            pycolmap.PosePriorCoordinateSystem.CARTESIAN,
+        )
+        db.write_pose_prior(imagen.image_id, previa)
+        escritas += 1
+    db.close()
+    reloj.etapa(f"GPS como restricción ({escritas} fotos, ±{sigma_xy:.0f} m horizontal, ±{sigma_z:.0f} m altura)")
+
+
+def origen_local(posiciones, epsg: int) -> np.ndarray:
+    a_utm = Transformer.from_crs(4326, epsg, always_xy=True)
+    puntos = np.array([(*a_utm.transform(lon, lat), alt) for lat, lon, alt in posiciones.values()])
+    return np.array([puntos[:, 0].mean(), puntos[:, 1].mean(), 0.0])
+
+
+def comparar_flann(base: Path, trabajo: Path, posiciones, epsg: int, vecinas: int, reloj: Reloj) -> None:
+    """Pares de puntos entre cada foto y sus `vecinas` más cercanas por GPS, con FLANN de OpenCV
+    (búsqueda aproximada, en varios hilos). COLMAP después los verifica geométricamente."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    a_utm = Transformer.from_crs(4326, epsg, always_xy=True)
+    db = pycolmap.Database(str(base))
+    imagenes = db.read_all_images()
+    ids, xy = [], []
+    for imagen in imagenes:
+        m = NUMERO_RE.search(imagen.name)
+        if not m or int(m.group(1)) not in posiciones:
+            continue
+        lat, lon, _alt = posiciones[int(m.group(1))]
+        ids.append(imagen.image_id)
+        xy.append(a_utm.transform(lon, lat))
+    xy = np.array(xy)
+    pares = set()
+    for i in range(len(ids)):
+        cercanas = np.argsort(((xy - xy[i]) ** 2).sum(axis=1))[1 : vecinas + 1]
+        for j in cercanas:
+            pares.add((min(ids[i], ids[j]), max(ids[i], ids[j])))
+    descriptores = {i: db.read_descriptors(i).astype(np.float32) for i in ids}
+
+    def comparar(par):
+        a, b = par
+        da, dbb = descriptores[a], descriptores[b]
+        if len(da) < 2 or len(dbb) < 2:
+            return par, np.empty((0, 2), np.uint32)
+        buscador = cv2.FlannBasedMatcher(dict(algorithm=1, trees=4), dict(checks=48))
+        candidatos = buscador.knnMatch(da, dbb, k=2)
+        buenos = [(m.queryIdx, m.trainIdx) for m, n in (c for c in candidatos if len(c) == 2) if m.distance < 0.8 * n.distance]
+        return par, np.array(buenos, dtype=np.uint32).reshape(-1, 2)
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as hilos:
+        resultados = list(hilos.map(comparar, sorted(pares)))
+    nombres = {imagen.image_id: imagen.name for imagen in imagenes}
+    for (a, b), coincidencias in resultados:
+        if len(coincidencias):
+            db.write_matches(a, b, coincidencias)
+    db.close()
+    lista = trabajo / "pares.txt"
+    lista.write_text("".join(f"{nombres[a]} {nombres[b]}\n" for (a, b), _ in resultados), encoding="utf-8")
+    reloj.etapa(f"pares con FLANN ({len(pares)} pares)")
+    pycolmap.verify_matches(str(base), str(lista))
+    reloj.etapa("pares verificados")
+
+
+def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj: Reloj, puntos: int = 8000, vecinas: int = 20,
+               posiciones=None, epsg: int = 0, flann: bool = True, calibracion=None) -> pycolmap.Reconstruction:
     base = trabajo / "base.db"
     if base.exists():
         base.unlink()
@@ -90,14 +173,29 @@ def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj:
         sift_options=sift,
     )
     reloj.etapa("puntos SIFT")
-    cercanas = pycolmap.SpatialMatchingOptions()
-    cercanas.max_num_neighbors = vecinas
-    cercanas.ignore_z = True
-    pycolmap.match_spatial(str(base), matching_options=cercanas)
-    reloj.etapa("pares por GPS")
+    if posiciones:
+        escribir_posiciones(base, posiciones, epsg, origen_local(posiciones, epsg), reloj)
+    if calibracion:
+        usar_calibracion(base, calibracion["params"], reloj)
+    if flann and posiciones:
+        comparar_flann(base, trabajo, posiciones, epsg, vecinas, reloj)
+    else:
+        cercanas = pycolmap.SpatialMatchingOptions()
+        cercanas.max_num_neighbors = vecinas
+        cercanas.ignore_z = True
+        pycolmap.match_spatial(str(base), matching_options=cercanas)
+        reloj.etapa("pares por GPS")
     opciones = pycolmap.IncrementalPipelineOptions()
     opciones.use_prior_position = True
     opciones.multiple_models = False
+    # Menos reajustes globales: con fotos en grilla y GPS, el modelo no se deforma entre ajustes.
+    opciones.ba_global_frames_ratio = 1.4
+    opciones.ba_global_points_ratio = 1.4
+    opciones.ba_global_max_num_iterations = 25
+    if calibracion:
+        # Con la lente ya calibrada no se reajusta: el modelo no se arquea y hay menos que calcular.
+        opciones.ba_refine_focal_length = False
+        opciones.ba_refine_extra_params = False
     salida = trabajo / "sfm"
     if salida.exists():
         shutil.rmtree(salida)
@@ -107,6 +205,79 @@ def triangular(fotos: Path, nombres: list[str], trabajo: Path, lado: int, reloj:
     if not modelos:
         raise SystemExit("No se pudo armar la aerotriangulación (pocos puntos en común).")
     return max(modelos.values(), key=lambda r: r.num_reg_images())
+
+
+CALIBRACIONES = Path.home() / "AppData" / "Local" / "PapaMotor" / "calibraciones.json"
+
+
+def clave_camara(fotos: Path, nombre: str) -> str:
+    """Modelo de cámara y tamaño de foto, del EXIF: la calibración de la lente vale para todos
+    los vuelos de ese dron."""
+    from PIL import Image
+
+    with Image.open(fotos / nombre) as foto:
+        exif = foto.getexif()
+        return f"{exif.get(0x010F, '')} {exif.get(0x0110, '')} {foto.width}x{foto.height}".strip()
+
+
+def leer_calibracion(clave: str):
+    import json
+
+    try:
+        return json.loads(CALIBRACIONES.read_text(encoding="utf-8")).get(clave)
+    except (OSError, ValueError):
+        return None
+
+
+def guardar_calibracion(clave: str, rec: pycolmap.Reconstruction) -> None:
+    import json
+
+    try:
+        datos = json.loads(CALIBRACIONES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        datos = {}
+    camara = next(iter(rec.cameras.values()))
+    datos[clave] = {"modelo": str(camara.model.name), "params": [float(v) for v in camara.params]}
+    CALIBRACIONES.parent.mkdir(parents=True, exist_ok=True)
+    CALIBRACIONES.write_text(json.dumps(datos, indent=2), encoding="utf-8")
+
+
+def usar_calibracion(base: Path, params, reloj: Reloj) -> None:
+    db = pycolmap.Database(str(base))
+    for camara in db.read_all_cameras():
+        camara.params = np.array(params)
+        db.update_camera(camara)
+    db.close()
+    reloj.etapa("lente calibrada de vuelos anteriores")
+
+
+def ajustar_con_gps(rec: pycolmap.Reconstruction, base: Path, reloj: Reloj, vueltas: int = 2) -> None:
+    """Ajuste global final con el GPS de cada foto como restricción fuerte. En un vuelo largo y
+    angosto el modelo incremental se arquea (en 2 RUTA, 90 m de altura en la punta): con todas
+    las fotos atadas a su GPS, la curvatura se corrige y la lente se recalibra."""
+    db = pycolmap.Database(str(base))
+    previas = {}
+    for imagen_id in rec.reg_image_ids():
+        if db.exists_pose_prior(imagen_id):
+            previas[imagen_id] = db.read_pose_prior(imagen_id)
+    db.close()
+    if len(previas) < 3:
+        return
+    opciones = pycolmap.BundleAdjustmentOptions()
+    opciones.refine_focal_length = True
+    opciones.refine_extra_params = True
+    opciones.refine_principal_point = False
+    opciones.solver_options.max_num_iterations = 50
+    previo = pycolmap.PosePriorBundleAdjustmentOptions()
+    previo.use_robust_loss_on_prior_position = False
+    for vuelta in range(vueltas):
+        config = pycolmap.BundleAdjustmentConfig()
+        for imagen_id in rec.reg_image_ids():
+            config.add_image(imagen_id)
+        ajustador = pycolmap.create_pose_prior_bundle_adjuster(opciones, previo, config, previas, rec)
+        ajustador.solve()
+        rec.filter_all_points3D(4.0, 1.5) if hasattr(rec, "filter_all_points3D") else None
+    reloj.etapa(f"ajuste global con GPS ({len(previas)} fotos, {vueltas} vueltas)")
 
 
 def cam_desde_mundo(imagen) -> pycolmap.Rigid3d:
@@ -457,6 +628,7 @@ def main() -> None:
     parser.add_argument("--trabajo", type=Path, default=None)
     parser.add_argument("--sin-fundir", action="store_true", help="cortar las costuras en vez de fundirlas")
     parser.add_argument("--reusar", action="store_true", help="usar la aerotriangulación guardada en trabajo/sfm/0")
+    parser.add_argument("--comparador-colmap", action="store_true", help="usar el comparador de COLMAP en vez de FLANN")
     parser.add_argument("--puntos", type=int, default=8000, help="puntos SIFT por foto")
     parser.add_argument("--vecinas", type=int, default=20, help="fotos vecinas (por GPS) con las que se compara cada una")
     args = parser.parse_args()
@@ -473,7 +645,14 @@ def main() -> None:
         rec = pycolmap.Reconstruction(str(guardada))
         reloj.etapa("aerotriangulación guardada")
     else:
-        rec = triangular(args.fotos, nombres, trabajo, args.lado, reloj, args.puntos, args.vecinas)
+        clave = clave_camara(args.fotos, nombres[0])
+        calibracion = leer_calibracion(clave)
+        print(f"  cámara: {clave} · {'calibración guardada' if calibracion else 'sin calibrar todavía'}", flush=True)
+        rec = triangular(args.fotos, nombres, trabajo, args.lado, reloj, args.puntos, args.vecinas,
+                         posiciones=posiciones, epsg=epsg, flann=not args.comparador_colmap, calibracion=calibracion)
+        ajustar_con_gps(rec, trabajo / "base.db", reloj, vueltas=1 if calibracion else 2)
+        guardar_calibracion(clave, rec)
+        rec.write(str(guardada))  # --reusar arranca del modelo ya ajustado
     print(f"  fotos ubicadas: {rec.num_reg_images()} de {len(nombres)} · puntos: {rec.num_points3D()}", flush=True)
     origen = georreferenciar(rec, posiciones, epsg, reloj)
     suelo, geo = modelar_suelo(rec, 5.0, reloj)
