@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import sys
 import threading
@@ -51,6 +52,12 @@ def main() -> None:
     root = tk.Tk()
     Aplicacion(root)
     root.mainloop()
+    # Cerrada la ventana, se sale sin esperar a los hilos que quedan: el pool de teselas del
+    # mapa satelital bajaba todo lo encolado antes de dejar terminar el proceso, y en Mac la app
+    # quedaba "sin responder" (y al actualizar, macOS reabría esa en vez de la nueva). Los
+    # cosidos y Surco para la web son procesos aparte y siguen.
+    logging.shutdown()
+    os._exit(0)
 
 
 class Aplicacion:
@@ -878,13 +885,15 @@ class Aplicacion:
             if not seguir:
                 dibujar(f"La versión {ultima['version']} quedó bajada. Instalala cuando quieras.", TENUE, ultima)
                 return
-            try:
-                portal.instalar(archivo)
-            except portal.ErrorPortal as exc:
-                dibujar(str(exc), PELIGRO)
-                return
-            logging.info("Instalando la versión %s", ultima["version"])
-            self.root.destroy()
+            dibujar(f"Preparando la versión {ultima['version']}…", AVISO)
+
+            def instalada(_resultado) -> None:
+                logging.info("Instalando la versión %s", ultima["version"])
+                self.root.destroy()
+
+            # En otro hilo: lanzar la instalación espera hasta 15 s a que arranque, y con la
+            # ventana trabada macOS la daba por colgada.
+            self._en_hilo(lambda: portal.instalar(archivo), instalada, lambda exc: dibujar(str(exc), PELIGRO))
 
         progreso.configure(text="Bajando…")
         self._en_hilo(lambda: portal.bajar(ultima, avance), bajado, lambda exc: dibujar(str(exc), PELIGRO, ultima))

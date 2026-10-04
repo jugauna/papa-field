@@ -208,7 +208,9 @@ SCRIPT_MAC = """#!/bin/bash
 log="{log}"
 anotar() {{ echo "$(date +%Y-%m-%dT%H:%M:%S) $1" >> "$log"; }}
 anotar "Arrancó {marca}"
-for _ in $(seq 240); do kill -0 {pid} 2>/dev/null || break; sleep 0.5; done
+for _ in $(seq 120); do kill -0 {pid} 2>/dev/null || break; sleep 0.5; done
+# Si la app vieja sigue abierta, `open` la traería al frente en vez de abrir la nueva.
+kill -9 {pid} 2>/dev/null && anotar "La app anterior no se cerraba: se cerró a la fuerza" && sleep 1
 nuevo="{carpeta}/nuevo"
 rm -rf "$nuevo" && mkdir -p "$nuevo"
 if ditto -x -k "{zip}" "$nuevo" && [ -d "$nuevo/Papa Field.app" ]; then

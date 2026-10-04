@@ -43,6 +43,8 @@ def test_script_de_actualizacion_de_mac(tmp_path):
     )
     assert 'anotar "Arrancó abc"' in texto and "kill -0 123" in texto
     assert 'ditto -x -k "' in texto and 'open "/Applications/Papa Field.app"' in texto
+    # La app vieja trabada se cierra antes de cambiarla: si no, `open` la traería al frente.
+    assert texto.index("kill -9 123") < texto.index("ditto -x -k")
     # Si el cambio falla, vuelve la app anterior antes de abrirla.
     assert texto.index('mv "/Applications/Papa Field.app.anterior" "/Applications/Papa Field.app"') < texto.index("open ")
 
