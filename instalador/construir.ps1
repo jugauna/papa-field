@@ -44,7 +44,7 @@ if ($LASTEXITCODE -ne 0) { throw "No se pudieron instalar las dependencias." }
 & $pyvenv -m pip install --quiet --no-deps -r (Join-Path $raiz "requirements-titiler.txt")
 if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar TiTiler." }
 # pystac viene partido en pystac-core y pystac-ext-*: esos sí con sus dependencias.
-& $pyvenv -m pip install --quiet -c (Join-Path $raiz "instaladorersiones.txt") pystac
+& $pyvenv -m pip install --quiet -c (Join-Path $raiz "instalador/versiones.txt") pystac
 if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar pystac." }
 
 $commitWeb = (& git -C $web rev-parse HEAD).Trim()
