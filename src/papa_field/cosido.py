@@ -1,6 +1,7 @@
-"""Cosido local con OpenDroneMap en Ubuntu (WSL2), por CPU.
+"""Cosido local: RGB con Surco, el motor propio (sin WSL); multiespectral con OpenDroneMap en
+Ubuntu (WSL2), por CPU, hasta que Surco lo soporte.
 
-Lo propio de la desktop es dónde corre ODM: acá, sin NodeODM. Todo lo demás es la web:
+Lo propio de la desktop es dónde corre el cosido: acá, sin NodeODM. Todo lo demás es la web:
 las opciones de cada preset (services/odm.job_options), el trabajo en la tabla odm_jobs
 (PhotogrammetryJob, con images_dir para la fecha y el GPS del vuelo) y la ingesta del
 resultado como en services/odm_worker.py.
@@ -14,7 +15,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from papa_field import api, backend
+from papa_field import api, backend, surco
 
 backend.preparar()
 
@@ -29,7 +30,8 @@ from app.services.odm import SENSOR_LABELS, downscale_jpegs, job_options, list_i
 DISTRO = "Ubuntu-24.04"
 TOPE_RAM = "20G"
 FIN = "fin.txt"
-MOTOR = "wsl-local"  # odm_uuid de los trabajos de la desktop
+MOTOR = "wsl-local"  # odm_uuid de los trabajos de ODM en WSL
+SURCO = "surco"  # odm_uuid de los trabajos de Surco
 # El ODM de línea de comandos no tiene resize-to. La web achica las fotos antes de subirlas
 # (downscale_jpegs) y la desktop hace lo mismo con la copia.
 SIN_FLAG = {"resize-to"}
@@ -39,6 +41,10 @@ PRESETS = (
     ("calidad", "Calidad (más lento)"),
 )
 SENSORES = (("rgb", "RGB (cámara común)"), ("ms", "Multiespectral (bandas G, R, RE, NIR)"))
+PRESETS_SURCO = (
+    ("rapido", "Rápido (unos 7 cm, como OpenDroneMap)"),
+    ("calidad", "Calidad (unos 5 cm, más lento)"),
+)
 
 
 def flags(preset: str, sensor: str) -> list[str]:
@@ -83,6 +89,12 @@ def _carpeta(project_id: str, sensor: str) -> Path:
     return project_dir(settings.data_dir, project_id) / ("odm_ms" if sensor == "ms" else "odm")
 
 
+def _carpeta_surco(project_id: str) -> Path:
+    from app.core.config import settings
+
+    return project_dir(settings.data_dir, project_id) / "surco"
+
+
 def _ahora() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -90,7 +102,7 @@ def _ahora() -> datetime:
 def _ultimo(db, project_id: str) -> PhotogrammetryJob | None:
     return (
         db.query(PhotogrammetryJob)
-        .filter(PhotogrammetryJob.project_id == project_id, PhotogrammetryJob.odm_uuid == MOTOR)
+        .filter(PhotogrammetryJob.project_id == project_id, PhotogrammetryJob.odm_uuid.in_((MOTOR, SURCO)))
         .order_by(PhotogrammetryJob.created_at.desc())
         .first()
     )
@@ -106,6 +118,7 @@ def estado(project_id: str) -> dict:
             return {}
         datos = {
             "id": job.id,
+            "motor": job.odm_uuid,
             "status": job.status,
             "message": job.message,
             "preset": job.preset,
@@ -117,7 +130,15 @@ def estado(project_id: str) -> dict:
         }
     finally:
         db.close()
-    if datos["status"] == "running":
+    if datos["status"] == "running" and datos["motor"] == SURCO:
+        consulta = surco.consultar(_carpeta_surco(project_id))
+        datos["progress"] = consulta.get("porcentaje", 0)
+        datos["message"] = f"Surco: {consulta.get('texto', '')} ({consulta.get('porcentaje', 0)} %)"
+        datos["aparte"] = consulta.get("aparte", False)
+        if "fin" in consulta:
+            datos["fin"] = consulta["fin"]
+            datos["exit_code"] = int(consulta["fin"].get("codigo", 2))
+    elif datos["status"] == "running":
         fin = _carpeta(project_id, datos["sensor"]) / FIN
         if fin.is_file():
             texto = fin.read_text(encoding="utf-8", errors="replace").strip()
@@ -148,6 +169,8 @@ def empezar(project_id: str, vuelo: str, preset: str, sensor: str) -> dict:
     fotos = list_images(carpeta_vuelo, sensor)
     if len(fotos) < 3:
         raise api.ErrorUsuario("Hacen falta al menos 3 fotos con GPS")
+    if sensor == "rgb":
+        return _empezar_surco(project_id, carpeta_vuelo, fotos, preset)
     carpeta = _carpeta(project_id, sensor)
     imagenes = carpeta / "images"
     if imagenes.exists():
@@ -184,6 +207,49 @@ def empezar(project_id: str, vuelo: str, preset: str, sensor: str) -> dict:
         db.commit()
     finally:
         db.close()
+    return estado(project_id)
+
+
+def _empezar_surco(project_id: str, carpeta_vuelo: Path, fotos: list[Path], preset: str) -> dict:
+    """RGB con Surco: en un proceso aparte, sin copiar las fotos (las lee del Depósito)."""
+    falta = surco.disponible()
+    if falta:
+        raise api.ErrorUsuario(f"Surco no puede correr en esta computadora: {falta}")
+    trabajo = _carpeta_surco(project_id)
+    if trabajo.exists():
+        shutil.rmtree(trabajo, ignore_errors=True)
+    nombres = [str(foto.relative_to(carpeta_vuelo)) for foto in fotos]
+    clave = preset if preset in dict(PRESETS_SURCO) else "rapido"
+    surco.lanzar(trabajo, carpeta_vuelo, nombres, trabajo / "orto.tif", clave)
+    db = SessionLocal()
+    try:
+        job = PhotogrammetryJob(
+            project_id=project_id,
+            odm_uuid=SURCO,
+            status="running",
+            progress=0,
+            message=f"Surco: armando el mapa con {len(fotos)} fotos RGB.",
+            preset=clave,
+            sensor="rgb",
+            image_count=len(fotos),
+            images_dir=str(carpeta_vuelo),
+        )
+        db.add(job)
+        db.commit()
+    finally:
+        db.close()
+    return estado(project_id)
+
+
+def cancelar(project_id: str) -> dict:
+    """Corta el cosido con Surco (el de OpenDroneMap en WSL no se corta desde acá)."""
+    datos = estado(project_id)
+    if datos.get("status") != "running":
+        return datos
+    if datos.get("motor") != SURCO:
+        raise api.ErrorUsuario("Solo se puede cancelar un cosido con Surco.")
+    surco.cancelar(_carpeta_surco(project_id))
+    _actualizar(datos["id"], status="canceled", message="Cosido cancelado")
     return estado(project_id)
 
 
@@ -230,7 +296,10 @@ def _escribir_script(carpeta: Path, argumentos: list[str]) -> Path:
 
 def registro(project_id: str, caracteres: int = 4000) -> str:
     datos = estado(project_id)
-    ruta = _carpeta(project_id, datos.get("sensor", "rgb")) / "cosido.log"
+    if datos.get("motor") == SURCO:
+        ruta = _carpeta_surco(project_id) / surco.REGISTRO
+    else:
+        ruta = _carpeta(project_id, datos.get("sensor", "rgb")) / "cosido.log"
     if not ruta.is_file():
         return ""
     return ruta.read_text(encoding="utf-8", errors="replace")[-caracteres:]
@@ -260,6 +329,8 @@ def revisar(project_id: str) -> dict:
     if datos.get("status") != "running" or "exit_code" not in datos:
         return datos
     codigo = datos["exit_code"]
+    if datos.get("motor") == SURCO:
+        return _revisar_surco(project_id, datos, codigo)
     if codigo != 0:
         _actualizar(datos["id"], status="failed", message=explicar_falla(registro(project_id, 20000), codigo))
         return estado(project_id)
@@ -271,6 +342,53 @@ def revisar(project_id: str) -> dict:
         return estado(project_id)
     _actualizar(datos["id"], status="completed", progress=100, message=mensaje)
     return estado(project_id)
+
+
+def _revisar_surco(project_id: str, datos: dict, codigo: int) -> dict:
+    fin = datos.get("fin") or {}
+    if codigo == -2:
+        _actualizar(datos["id"], status="canceled", message="Cosido cancelado")
+        return estado(project_id)
+    if codigo != 0:
+        _actualizar(datos["id"], status="failed", message=(fin.get("mensaje") or f"Surco terminó con error {codigo}")[:700])
+        return estado(project_id)
+    _actualizar(datos["id"], status="ingesting", progress=99, message="Guardando el ortomosaico en el proyecto…")
+    try:
+        mensaje = _ingerir_surco(project_id, datos, fin.get("resumen") or {})
+    except Exception as exc:  # noqa: BLE001 - se muestra al usuario
+        _actualizar(datos["id"], status="failed", message=f"Surco armó el ortomosaico pero falló al guardarlo: {exc}"[:700])
+        return estado(project_id)
+    _actualizar(datos["id"], status="completed", progress=100, message=mensaje)
+    return estado(project_id)
+
+
+def _ingerir_surco(project_id: str, datos: dict, resumen: dict) -> str:
+    """Como la rama RGB de _ingerir: COG, capa del proyecto y fecha y clima del vuelo."""
+    from app.core.config import settings
+    from app.services.flight import apply_flight_meta
+
+    carpeta = project_dir(settings.data_dir, project_id)
+    trabajo = _carpeta_surco(project_id)
+    orto = trabajo / "orto.tif"
+    if not orto.is_file():
+        raise RuntimeError("Surco no dejó el ortomosaico")
+    db = SessionLocal()
+    try:
+        cog = to_cog(orto, carpeta / KIND_FILES["orthomosaic"])
+        upsert_layer(db, project_id, "orthomosaic", cog, "surco_orto.tif")
+        try:
+            apply_flight_meta(db, project_id, Path(datos["images_dir"]) if datos.get("images_dir") else None)
+        except Exception:  # noqa: BLE001 - como la web: sin metadatos, el mosaico queda igual
+            pass
+        db.commit()
+    finally:
+        db.close()
+    # Lo intermedio (base de puntos, modelo, ortomosaico sin COG) ocupa cientos de MB.
+    shutil.rmtree(trabajo / "trabajo", ignore_errors=True)
+    orto.unlink(missing_ok=True)
+    minutos = max(1, round(resumen.get("segundos", 0) / 60))
+    detalle = f" a {resumen['resolucion_cm']} cm" if resumen.get("resolucion_cm") else ""
+    return f"Ortomosaico listo con Surco{detalle}, en {minutos} min"
 
 
 def _ingerir(project_id: str, datos: dict) -> str:

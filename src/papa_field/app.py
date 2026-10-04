@@ -803,16 +803,21 @@ class Aplicacion:
         logging.info("Papa Field %s ventana %sx%s", papa_field.__version__, ancho, alto)
 
     def _cerrar(self) -> None:
-        corriendo = []
+        corriendo, se_corta = [], False
         for project in api.proyectos():
             estado = cosido.estado(project.id)
             if estado.get("status") == "running" and "exit_code" not in estado:
                 corriendo.append(project.name)
+                # Surco sigue si pudo salir del "job" de Windows de la app; si no, se corta.
+                se_corta |= estado.get("motor") == cosido.SURCO and not estado.get("aparte")
         if corriendo:
+            if se_corta:
+                aviso = "Si cerrás la app, el cosido se corta y hay que volver a procesar el vuelo. ¿Cerrar igual?"
+            else:
+                aviso = "El motor sigue trabajando aunque cierres la app, y el resultado se carga la próxima vez que la abras. ¿Cerrar?"
             seguir = messagebox.askyesno(
                 "Papa Field",
-                "Se está armando el mapa de " + ", ".join(corriendo) + ".\n\n"
-                "El motor sigue trabajando aunque cierres la app, y el resultado se carga la próxima vez que la abras. ¿Cerrar?",
+                "Se está armando el mapa de " + ", ".join(corriendo) + ".\n\n" + aviso,
                 parent=self.root,
             )
             if not seguir:

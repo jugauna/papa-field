@@ -1,2 +1,5 @@
 # Lo propio de la desktop. El backend de la web trae su backend/requirements.txt (submódulo web/).
 pyinstaller
+# Surco, el motor de cosido (versiones con reputación ante el Control inteligente de aplicaciones)
+pycolmap==3.12.6
+opencv-python-headless==4.11.0.86

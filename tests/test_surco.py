@@ -1,0 +1,137 @@
+"""Surco, el motor de cosido: funciones del motor y el circuito del trabajo en la app
+(lanzar, avance, carga del resultado, cancelar) con un proceso simulado que termina enseguida."""
+
+import json
+import shutil
+import sys
+import textwrap
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from papa_field import api, cosido, surco
+from papa_field.surco import motor
+
+
+def test_posiciones_del_mrk_y_del_exif(fixtures, tmp_path):
+    nombres = sorted(p.name for p in (fixtures / "vuelo").glob("*_D.JPG"))
+    del_mrk = motor.leer_posiciones(fixtures / "vuelo", nombres)
+    assert set(del_mrk) == set(nombres)
+    lat, lon, alt = del_mrk[nombres[0]]
+    assert (lat, lon) == (-37.786523, -57.6440767)  # del .MRK (este no trae altura: va la del EXIF)
+
+    # Sin .MRK (otro dron): el GPS del EXIF de cada foto.
+    sin_mrk = tmp_path / "vuelo"
+    sin_mrk.mkdir()
+    for nombre in nombres:
+        shutil.copy(fixtures / "vuelo" / nombre, sin_mrk / nombre)
+    del_exif = motor.leer_posiciones(sin_mrk, nombres)
+    assert set(del_exif) == set(nombres)
+    assert abs(del_exif[nombres[0]][0] - lat) < 1e-3 and abs(del_exif[nombres[0]][1] - lon) < 1e-3
+
+
+def test_orientacion_de_la_camara():
+    # Mirando para abajo con rumbo norte: la derecha de la foto es el este y lo de arriba, el norte.
+    R = motor.rotacion_camara(0.0, -90.0)
+    assert np.allclose(R[0], [1, 0, 0])  # x de la cámara = este
+    assert np.allclose(R[1], [0, -1, 0])  # y (hacia abajo en la foto) = sur
+    assert np.allclose(R[2], [0, 0, -1])  # mira hacia abajo
+    # Rumbo este: lo de arriba de la foto apunta al este.
+    assert np.allclose(-motor.rotacion_camara(90.0, -90.0)[1], [1, 0, 0], atol=1e-9)
+    assert motor.diferencia_angular(-102, 78) == pytest.approx(180)
+
+
+@pytest.fixture
+def surco_simulado(monkeypatch, fixtures, tmp_path):
+    """Reemplaza el proceso de Surco por uno que avisa avance y deja un ortomosaico real."""
+    guion = tmp_path / "surco_falso.py"
+    guion.write_text(textwrap.dedent(f"""
+        import json, shutil, sys, time
+        from pathlib import Path
+        trabajo = Path(sys.argv[1])
+        pedido = json.loads((trabajo / "pedido.json").read_text(encoding="utf-8"))
+        (trabajo / "estado.json").write_text(json.dumps({{"porcentaje": 40, "texto": "Ubicando las cámaras…"}}), encoding="utf-8")
+        if (trabajo / "colgar").exists():
+            time.sleep(60)
+        shutil.copy(r"{fixtures / 'rgb.tif'}", pedido["salida"])
+        resumen = {{"fotos": len(pedido["nombres"]), "segundos": 150, "resolucion_cm": 6.9}}
+        (trabajo / "fin.json").write_text(json.dumps({{"codigo": 0, "resumen": resumen}}), encoding="utf-8")
+    """), encoding="utf-8")
+    monkeypatch.setattr(surco, "comando", lambda trabajo: [sys.executable, str(guion), str(trabajo)])
+    return guion
+
+
+def _vuelo_en_deposito(fixtures) -> str:
+    nombre = api.crear_vuelo("2026-09-18-surco")["name"]
+    for foto in (fixtures / "vuelo").iterdir():
+        api.subir_archivo(nombre, foto)
+    return nombre
+
+
+def _esperar_fin(project_id: str, limite: float = 30.0) -> dict:
+    import time
+
+    fin = time.monotonic() + limite
+    while time.monotonic() < fin:
+        estado = cosido.estado(project_id)
+        if "exit_code" in estado:
+            return estado
+        time.sleep(0.2)
+    raise AssertionError(f"Surco no terminó: {estado}")
+
+
+def test_rgb_va_con_surco_y_el_resultado_entra_al_proyecto(surco_simulado, fixtures):
+    proyecto = api.crear_proyecto("Vuelo con Surco")
+    vuelo = _vuelo_en_deposito(fixtures)
+    estado = cosido.empezar(proyecto.id, vuelo, "rapido", "rgb")
+    assert estado["motor"] == cosido.SURCO and estado["status"] == "running"
+    pedido = json.loads((cosido._carpeta_surco(proyecto.id) / surco.PEDIDO).read_text(encoding="utf-8"))
+    assert len(pedido["nombres"]) == 3 and pedido["preset"] == "rapido"
+
+    estado = _esperar_fin(proyecto.id)
+    assert estado["exit_code"] == 0
+    final = cosido.revisar(proyecto.id)
+    assert final["status"] == "completed"
+    assert "Surco" in final["message"] and "6.9 cm" in final["message"]
+    assert "orthomosaic" in [capa.kind for capa in api.proyecto(proyecto.id).layers]
+    # Lo intermedio se borra; queda el registro.
+    assert not (cosido._carpeta_surco(proyecto.id) / "orto.tif").exists()
+
+
+def test_cancelar_surco(surco_simulado, fixtures):
+    proyecto = api.crear_proyecto("Cancelar")
+    vuelo = _vuelo_en_deposito(fixtures)
+    trabajo = cosido._carpeta_surco(proyecto.id)
+    # El proceso simulado se queda colgado si existe "colgar" (se crea antes de lanzar).
+    real_lanzar = surco.lanzar
+
+    def lanzar_colgado(trabajo_, *args, **kwargs):
+        trabajo_.mkdir(parents=True, exist_ok=True)
+        (trabajo_ / "colgar").write_text("1")
+        return real_lanzar(trabajo_, *args, **kwargs)
+
+    surco.lanzar = lanzar_colgado
+    try:
+        cosido.empezar(proyecto.id, vuelo, "rapido", "rgb")
+    finally:
+        surco.lanzar = real_lanzar
+    import time
+
+    time.sleep(1.0)
+    assert cosido.estado(proyecto.id)["status"] == "running"
+    estado = cosido.cancelar(proyecto.id)
+    assert estado["status"] == "canceled"
+    assert not surco._vivo(json.loads((trabajo / surco.PROCESO).read_text())["pid"])
+
+
+def test_surco_cortado_sin_terminar(surco_simulado, fixtures, monkeypatch):
+    """Si el proceso muere sin dejar resultado (por ejemplo, al cerrar la app), el trabajo falla con
+    un mensaje claro en vez de quedar 'armando el mapa' para siempre."""
+    monkeypatch.setattr(surco, "comando", lambda trabajo: [sys.executable, "-c", "import sys; sys.exit(9)"])
+    proyecto = api.crear_proyecto("Cortado")
+    cosido.empezar(proyecto.id, _vuelo_en_deposito(fixtures), "rapido", "rgb")
+    estado = _esperar_fin(proyecto.id)
+    assert estado["exit_code"] == 3
+    final = cosido.revisar(proyecto.id)
+    assert final["status"] == "failed" and "Volvé a procesar" in final["message"]

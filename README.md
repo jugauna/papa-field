@@ -14,7 +14,8 @@ src/papa_field/
   tiler.py           TiTiler local para las vistas previas del informe
   app.py, espacio.py la ventana (Proyectos, Depósito, espacio de trabajo)
   visor.py, render.py mapa en Web Mercator
-  cosido.py          OpenDroneMap local en WSL, con los presets y la ingesta de la web
+  cosido.py          el trabajo de cosido (tabla odm_jobs de la web): RGB con Surco, multiespectral con ODM en WSL
+  surco/             Surco, el motor de cosido propio (pycolmap + OpenCV), en un proceso aparte
   portal.py          actualizaciones y aviso de errores con el portal (papa-portal)
 scripts/             actualizar la web, migrar el formato viejo, traer proyectos del servidor
 tests/
@@ -76,4 +77,8 @@ powershell -ExecutionPolicy Bypass -File instalador\construir.ps1
 
 Arma `PapaField-<versión>-windows-setup.exe` (Inno Setup 6: `winget install --id JRSoftware.InnoSetup --scope user`) en `%LOCALAPPDATA%\Papa Field\paquete` y lo instala. Se instala para el usuario, sin administrador, y queda en **Configuración → Aplicaciones → Aplicaciones instaladas**, desde donde se desinstala; al desinstalar pregunta si borrar también los proyectos (por defecto no). Con `-SoloConstruir` solo arma el instalador. Con `-Publicar` lo copia a `P:\portal\versiones` para publicarlo en el portal. Para revisar una instalación: `"Papa Field.exe" --autoprueba` (deja `autoprueba.txt` en la carpeta de datos). Si el Control inteligente de aplicaciones de Windows bloquea el `.exe` sin firma, `iniciar.pyw` abre igual. Para repartirlo hace falta un certificado de firma de código.
 
-El cosido necesita Ubuntu-24.04 en WSL con OpenDroneMap: `instalador/preparar-odm.sh`.
+## Cosido con Surco
+
+Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Mediciones y prototipo: `experimentos/motor`.
+
+El multiespectral todavía se cose con OpenDroneMap en Ubuntu-24.04 (WSL): `instalador/preparar-odm.sh`.

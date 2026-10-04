@@ -81,6 +81,8 @@ $backend = Join-Path $web "backend"
     --collect-all pyproj `
     --collect-all fiona `
     --collect-data rio_cogeo `
+    --collect-all pycolmap `
+    --hidden-import cv2 `
     --hidden-import python_multipart `
     --hidden-import multipart `
     --add-data "$(Join-Path $backend 'app\migrations');app\migrations" `

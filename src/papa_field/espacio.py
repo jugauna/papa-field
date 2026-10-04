@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from papa_field import api, cosido, render
+from papa_field import api, cosido, render, surco
 from papa_field.visor import CapaVista, Visor
 
 from app.services.downloads import download_name  # noqa: E402  (api ya preparó el path)
@@ -503,6 +503,8 @@ class Espacio:
             etiqueta(acciones, estado.get("message") or "Procesando vuelo…", fg=AVISO, tam=8, wraplength=200).pack(fill="x")
             etiqueta(acciones, f"Lleva {_reloj(_transcurrido(estado))}", fg=TENUE, tam=8).pack(fill="x", pady=(0, 4))
             boton(acciones, "Ver avance del cosido", self.ver_avance).pack(fill="x", pady=2)
+            if estado.get("motor") == cosido.SURCO and estado.get("status") == "running":
+                boton(acciones, "Cancelar cosido", self.cancelar_cosido, frente="#fca5a5").pack(fill="x", pady=2)
         boton(acciones, "Procesar vuelo (fotos)", self.dialogo_vuelo, fondo=BLANCO, frente="#111111").pack(fill="x", pady=2)
         boton(acciones, "Generar índice", self.dialogo_indice, fondo=AZUL, frente=BLANCO).pack(fill="x", pady=2)
         boton(acciones, "Importar ortomosaico", lambda: self.importar("orthomosaic")).pack(fill="x", pady=2)
@@ -1611,7 +1613,7 @@ class Espacio:
     def dialogo_vuelo(self) -> None:
         """Procesar vuelo (fotos) de LayerPanel, con el motor local."""
         ventana = dialogo(self.root, "Procesar vuelo", 520)
-        etiqueta(ventana, "Une las fotos del vuelo y arma el mapa del lote. Corre en esta computadora, por CPU.", wraplength=480).pack(
+        etiqueta(ventana, "Une las fotos del vuelo y arma el mapa del lote, en esta computadora.", wraplength=480).pack(
             fill="x", padx=18, pady=(14, 6)
         )
         motor = etiqueta(ventana, "Revisando el motor…", fg=AVISO)
@@ -1627,11 +1629,13 @@ class Espacio:
         sensor.current(0)
         sensor.pack(fill="x", padx=18)
         etiqueta(ventana, "Preset", fg=TEXTO, negrita=True).pack(fill="x", padx=18, pady=(10, 2))
-        preset = ttk.Combobox(ventana, values=[t for _k, t in cosido.PRESETS], state="readonly")
+        preset = ttk.Combobox(ventana, values=[t for _k, t in cosido.PRESETS_SURCO], state="readonly")
         preset.current(0)
         preset.pack(fill="x", padx=18)
         pista = etiqueta(ventana, "", wraplength=480, tam=8)
         pista.pack(fill="x", padx=18, pady=(8, 0))
+
+        listos = {"rgb": None, "ms": None}  # None: todavía revisando; True/False cuando se sabe
 
         def refrescar(_e=None):
             ms = cosido.SENSORES[sensor.current()][0] == "ms"
@@ -1639,42 +1643,56 @@ class Espacio:
             vuelo = vuelos[elegido.current()] if vuelos else None
             textos = []
             if ms:
-                textos.append("Se cosen las bandas sin achicar y con calibración por el sensor de sol. La calidad no se elige.")
+                textos.append("El multiespectral todavía se cose con OpenDroneMap en WSL. Se cosen las bandas sin achicar y con calibración por el sensor de sol.")
+            else:
+                textos.append("Surco tarda unos 3 minutos cada 200 fotos.")
             if vuelo:
                 omitidas = vuelo["ms"] if not ms else vuelo["rgb"]
                 usadas = vuelo["rgb"] if not ms else vuelo["ms"]
-                textos.append(f"Se usan {usadas} fotos. Se omiten {omitidas} del otro sensor.")
-            textos.append("La placa de video no acelera el cosido. Dejá la computadora enchufada y despierta.")
+                textos.append(f"Se usan {usadas} fotos." + (f" Se omiten {omitidas} del otro sensor." if omitidas else ""))
+            textos.append("Dejá la computadora enchufada y despierta.")
             pista.configure(text=" ".join(textos))
+            mostrar_motor()
 
+        botones = tk.Frame(ventana, bg=PANEL)
+        empezar = boton(botones, "Generar ortomosaico", lambda: None, fondo=BLANCO, frente="#111111", state="disabled")
         for combo in (elegido, sensor, preset):
             combo.bind("<<ComboboxSelected>>", refrescar)
-        refrescar()
-        botones = tk.Frame(ventana, bg=PANEL)
         botones.pack(anchor="e", padx=18, pady=14)
-        empezar = boton(botones, "Generar ortomosaico", lambda: None, fondo=BLANCO, frente="#111111", state="disabled")
+
+        def mostrar_motor():
+            if not ventana.winfo_exists():
+                return
+            clave = cosido.SENSORES[sensor.current()][0]
+            listo = listos[clave]
+            if listo is None:
+                motor.configure(text="Revisando el motor…", fg=AVISO)
+            elif clave == "rgb" and listo:
+                motor.configure(text="Surco listo: corre en esta computadora, sin instalar nada más.", fg="#86efac")
+            elif clave == "rgb":
+                motor.configure(text=f"Surco no puede correr acá: {faltante.get('rgb') or 'faltan librerías'}", fg="#fca5a5")
+            elif listo:
+                motor.configure(text="Motor OpenDroneMap listo en Ubuntu (WSL)", fg="#86efac")
+            else:
+                motor.configure(
+                    text="Para el multiespectral hace falta OpenDroneMap en Ubuntu-24.04 (WSL): instalador\\preparar-odm.sh.",
+                    fg="#fca5a5",
+                )
+            empezar.configure(state="normal" if (listo and vuelos) else "disabled")
+
+        faltante: dict[str, str | None] = {}
 
         def consultar():
+            faltante["rgb"] = surco.disponible()
+            listos["rgb"] = faltante["rgb"] is None
+            self.app.en_ventana(mostrar_motor)
             try:
-                listo = cosido.motor_listo()
-            except (OSError, Exception):  # noqa: BLE001
-                listo = False
+                listos["ms"] = cosido.motor_listo()
+            except (OSError, Exception):  # noqa: BLE001 - sin WSL
+                listos["ms"] = False
+            self.app.en_ventana(mostrar_motor)
 
-            def mostrar():
-                if not ventana.winfo_exists():
-                    return
-                if listo:
-                    motor.configure(text="Motor ODM listo en Ubuntu (WSL)", fg="#86efac")
-                    if vuelos:
-                        empezar.configure(state="normal")
-                else:
-                    motor.configure(
-                        text="El motor ODM no está listo. Instalalo con instalador\\preparar-odm.sh dentro de Ubuntu-24.04 (WSL).",
-                        fg="#fca5a5",
-                    )
-
-            self.app.en_ventana(mostrar)
-
+        refrescar()
         threading.Thread(target=consultar, daemon=True).start()
 
         def arrancar():
@@ -1682,7 +1700,7 @@ class Espacio:
                 return
             vuelo = vuelos[elegido.current()]["name"]
             clave_sensor = cosido.SENSORES[sensor.current()][0]
-            clave_preset = cosido.PRESETS[preset.current()][0]
+            clave_preset = cosido.PRESETS_SURCO[preset.current()][0] if clave_sensor == "rgb" else "rapido"
             ventana.destroy()
             self._tarea(
                 "Enviando vuelo al motor…",
@@ -1724,7 +1742,19 @@ class Espacio:
             self.app.estado.set(estado.get("message") or "Ortomosaico listo")
         elif estado.get("status") == "failed":
             self.app.error.set(_falla(estado))
+        elif estado.get("status") == "canceled":
+            self.app.estado.set("Cosido cancelado")
         self.recargar()
+
+    def cancelar_cosido(self) -> None:
+        if not messagebox.askyesno("Papa Field", "¿Cancelar el cosido? Lo hecho hasta ahora se pierde.", parent=self.root):
+            return
+        self._tarea(
+            "Cancelando el cosido…",
+            lambda: cosido.cancelar(self.project.id),
+            lambda estado: self.cosido_terminado(estado),
+            "No se pudo cancelar",
+        )
 
 
 def _fila_ref(padre: tk.Frame, rango: str, significado: str) -> None:
