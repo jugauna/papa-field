@@ -135,3 +135,14 @@ def test_surco_cortado_sin_terminar(surco_simulado, fixtures, monkeypatch):
     assert estado["exit_code"] == 3
     final = cosido.revisar(proyecto.id)
     assert final["status"] == "failed" and "Volvé a procesar" in final["message"]
+
+
+def test_avance_por_foto_durante_la_busqueda_de_puntos(tmp_path):
+    (tmp_path / surco.ESTADO).write_text(json.dumps({"porcentaje": 2, "texto": "Buscando puntos en 811 fotos…"}), encoding="utf-8")
+    (tmp_path / surco.REGISTRO).write_text(
+        "I20261004 feature_extraction.cc:259] Processed file [75/811]\n"
+        "I20261004 feature_extraction.cc:259] Processed file [406/811]\n",
+        encoding="utf-8",
+    )
+    estado = surco.consultar(tmp_path)
+    assert estado["texto"] == "Buscando puntos: foto 406 de 811…" and estado["porcentaje"] == 2 + round(33 * 406 / 811)

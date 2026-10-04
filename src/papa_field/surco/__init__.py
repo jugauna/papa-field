@@ -109,6 +109,13 @@ def _vivo(pid: int) -> bool:
 def consultar(trabajo: Path) -> dict:
     """{'porcentaje', 'texto'} mientras corre; con 'fin' ({'codigo', 'mensaje' o 'resumen'}) al terminar."""
     estado = _leer(trabajo / ESTADO) or {"porcentaje": 0, "texto": "Arrancando Surco…"}
+    if estado.get("porcentaje") == 2:
+        # La búsqueda de puntos (COLMAP) no avisa avance, pero escribe "Processed file [n/N]".
+        foto = _ultima_foto_procesada(trabajo / REGISTRO)
+        if foto:
+            hechas, total = foto
+            estado["porcentaje"] = 2 + round(33 * hechas / max(1, total))
+            estado["texto"] = f"Buscando puntos: foto {hechas} de {total}…"
     fin = _leer(trabajo / FIN)
     if fin is None:
         proceso = _leer(trabajo / PROCESO)
@@ -119,6 +126,20 @@ def consultar(trabajo: Path) -> dict:
         estado["fin"] = fin
     estado["aparte"] = bool((_leer(trabajo / PROCESO) or {}).get("aparte"))
     return estado
+
+
+def _ultima_foto_procesada(registro: Path) -> tuple[int, int] | None:
+    import re
+
+    try:
+        with registro.open("rb") as archivo:
+            archivo.seek(0, 2)
+            archivo.seek(max(0, archivo.tell() - 8000))
+            cola = archivo.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    hallados = re.findall(r"Processed file \[(\d+)/(\d+)\]", cola)
+    return (int(hallados[-1][0]), int(hallados[-1][1])) if hallados else None
 
 
 def cancelar(trabajo: Path) -> None:

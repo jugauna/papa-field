@@ -31,7 +31,30 @@ def _cache(z: int, x: int, y: int) -> Path:
     return carpeta_datos() / "teselas" / str(z) / str(x) / f"{y}.jpg"
 
 
+def _es_cartel(imagen: Image.Image) -> bool:
+    """La tesela gris "Map data not yet available" que ESRI devuelve donde no tiene imagen a ese
+    zoom (pasa en zonas rurales a zoom 17-18): gris parejo, casi sin variación de color."""
+    import numpy as np
+
+    a = np.asarray(imagen.resize((64, 64)), dtype=np.float32)
+    medias = a.mean(axis=(0, 1))
+    return bool(190 <= medias.mean() <= 220 and a.std(axis=(0, 1)).max() < 14 and medias.max() - medias.min() < 4)
+
+
 def tesela(z: int, x: int, y: int, bajar: bool) -> Image.Image | None:
+    """La tesela del zoom pedido o, si ESRI no tiene imagen ahí, la del zoom anterior agrandada."""
+    imagen = _tesela_cruda(z, x, y, bajar)
+    if imagen is None or not _es_cartel(imagen) or z <= 1:
+        return imagen
+    madre = tesela(z - 1, x // 2, y // 2, bajar)
+    if madre is None:
+        return None
+    mitad = TAM // 2
+    izquierda, arriba = (x % 2) * mitad, (y % 2) * mitad
+    return madre.crop((izquierda, arriba, izquierda + mitad, arriba + mitad)).resize((TAM, TAM), Image.Resampling.BILINEAR)
+
+
+def _tesela_cruda(z: int, x: int, y: int, bajar: bool) -> Image.Image | None:
     ruta = _cache(z, x, y)
     if ruta.is_file():
         try:
