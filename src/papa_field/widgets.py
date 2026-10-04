@@ -20,6 +20,13 @@ PELIGRO = "#c4564e"
 AVISO = "#e2c14a"
 # En Mac, Helvetica Neue: Segoe UI no existe y Tk caería en una fuente de ancho fijo.
 FUENTE = "Helvetica Neue" if sys.platform == "darwin" else "Segoe UI"
+# Tk en Mac dibuja los puntos a 72 por pulgada (9 pt = 9 píxeles) y en Windows a 96 (9 pt = 12);
+# `tk scaling` no cambia las letras en Mac. Se agrandan acá: 9 → 13, el tamaño común en Mac.
+ESCALA_LETRA = 1.4 if sys.platform == "darwin" else 1.0
+
+
+def tam_letra(puntos: int) -> int:
+    return max(1, round(puntos * ESCALA_LETRA))
 
 
 def estilo_ttk(root: tk.Tk) -> None:
@@ -98,7 +105,7 @@ def boton(padre: tk.Misc, texto: str, comando, fondo: str = TARJETA, frente: str
         pady=extra.pop("pady", 6),
         cursor="hand2",
         highlightthickness=0,
-        font=extra.pop("font", (FUENTE, 9)),
+        font=extra.pop("font", (FUENTE, tam_letra(9))),
         **extra,
     )
 
@@ -125,7 +132,7 @@ def etiqueta(padre: tk.Misc, texto: str = "", *, fg: str = SUAVE, bg: str = PANE
         text=texto,
         bg=bg,
         fg=fg,
-        font=(FUENTE, tam, "bold" if negrita else "normal"),
+        font=(FUENTE, tam_letra(tam), "bold" if negrita else "normal"),
         anchor=extra.pop("anchor", "w"),
         justify=extra.pop("justify", "left"),
         **extra,
@@ -155,7 +162,7 @@ def entrada(padre: tk.Misc, valor: str = "", ancho: int = 30, bg: str = "#111114
         highlightthickness=1,
         highlightbackground=BORDE,
         highlightcolor="#52525b",
-        font=(FUENTE, 9),
+        font=(FUENTE, tam_letra(9)),
     )
     campo.insert(0, valor)
     return campo

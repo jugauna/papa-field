@@ -24,6 +24,7 @@ from app.services.flight import ART, as_utc  # noqa: E402
 from app.services.layers import extra_qs  # noqa: E402
 from app.services.zoning import INDEX_LABELS  # noqa: E402
 from papa_field.widgets import (
+    tam_letra,
     AVISO,
     AZUL,
     BLANCO,
@@ -158,11 +159,11 @@ class Espacio:
         barra.place(x=12, y=12)
         self._herramientas = {}
         for clave, texto in HERRAMIENTAS:
-            lbl = tk.Label(barra, text=texto, bg="#18181b", fg=SUAVE, padx=12, pady=6, cursor="hand2", font=(FUENTE, 9))
+            lbl = tk.Label(barra, text=texto, bg="#18181b", fg=SUAVE, padx=12, pady=6, cursor="hand2", font=(FUENTE, tam_letra(9)))
             lbl.pack(side="left")
             lbl.bind("<Button-1>", lambda _e, h=clave: self.elegir_herramienta(h))
             self._herramientas[clave] = lbl
-        self.hud = tk.Label(centro, text="", bg="#111113", fg=TEXTO, font=(FUENTE, 9, "bold"), padx=8, pady=4)
+        self.hud = tk.Label(centro, text="", bg="#111113", fg=TEXTO, font=(FUENTE, tam_letra(9), "bold"), padx=8, pady=4)
         self.elegir_herramienta("pan")
 
         derecha = tk.Frame(self.marco, bg=PANEL, width=px(self.marco, 360), highlightthickness=1, highlightbackground=BORDE)
@@ -181,7 +182,7 @@ class Espacio:
             caja.grid(row=0, column=columna, sticky="nsew", padx=(0 if columna == 0 else 1, 0), pady=(4, 0))
             acento = tk.Frame(caja, height=2, bg=PESTANA_FONDO)
             acento.pack(fill="x")
-            lbl = tk.Label(caja, text=texto, bg=PESTANA_FONDO, fg=TENUE, pady=7, cursor="hand2", font=(FUENTE, 8))
+            lbl = tk.Label(caja, text=texto, bg=PESTANA_FONDO, fg=TENUE, pady=7, cursor="hand2", font=(FUENTE, tam_letra(8)))
             lbl.pack(fill="x")
             base = tk.Frame(caja, height=1, bg=BORDE)
             base.pack(fill="x", side="bottom")
@@ -494,7 +495,7 @@ class Espacio:
             activebackground=PANEL,
             activeforeground=TEXTO,
             selectcolor=TARJETA,
-            font=(FUENTE, 8),
+            font=(FUENTE, tam_letra(8)),
             highlightthickness=0,
         ).pack(anchor="w", padx=10, pady=(8, 0))
 
@@ -523,7 +524,7 @@ class Espacio:
             relief="flat",
             bd=0,
             cursor="hand2",
-            font=(FUENTE, 8),
+            font=(FUENTE, tam_letra(8)),
         ).pack(fill="x", pady=(4, 0))
 
     # --- herramientas y dibujo -------------------------------------------------------------
@@ -637,7 +638,7 @@ class Espacio:
             fondo, color, letra, borde = (PESTANA_ENCIMA if encima else PESTANA_FONDO), (PESTANA_ENCIMA if encima else PESTANA_FONDO), (TEXTO if encima else TENUE), BORDE
         caja.configure(bg=fondo)
         acento.configure(bg=color)
-        lbl.configure(bg=fondo, fg=letra, font=(FUENTE, 8, "bold" if clave == self.tab else "normal"))
+        lbl.configure(bg=fondo, fg=letra, font=(FUENTE, tam_letra(8), "bold" if clave == self.tab else "normal"))
         base.configure(bg=borde)
 
     def dibujar_tab(self) -> None:
@@ -721,7 +722,7 @@ class Espacio:
                 relief="solid" if elegido else "flat",
                 bd=1,
                 highlightthickness=0,
-                font=(FUENTE, 8),
+                font=(FUENTE, tam_letra(8)),
                 cursor="hand2",
             )
             b.grid(row=posicion // 2, column=posicion % 2, sticky="ew", padx=2, pady=2)
@@ -739,7 +740,7 @@ class Espacio:
             activebackground=PANEL,
             activeforeground=TEXTO,
             selectcolor=TARJETA,
-            font=(FUENTE, 8),
+            font=(FUENTE, tam_letra(8)),
             highlightthickness=0,
         ).pack(anchor="w", padx=10, pady=(6, 0))
         etiqueta(padre, "VALORES FUERA DE RANGO", tam=8).pack(fill="x", padx=12, pady=(6, 0))
@@ -758,7 +759,7 @@ class Espacio:
                 activebackground=PANEL,
                 activeforeground=TEXTO,
                 selectcolor=TARJETA,
-                font=(FUENTE, 8),
+                font=(FUENTE, tam_letra(8)),
                 highlightthickness=0,
             ).pack(side="left")
 
@@ -852,7 +853,7 @@ class Espacio:
                 muestra.create_rectangle(2, 2, 16, 16, fill=color, outline=borde, width=2)
                 muestra.pack(side="left", padx=1)
                 muestra.bind("<Button-1>", lambda _e, c=color: self._draft_color(c))
-            self._draft_desc = tk.Text(caja, height=3, bg="#111114", fg=TEXTO, insertbackground=TEXTO, relief="flat", font=(FUENTE, 8), wrap="word")
+            self._draft_desc = tk.Text(caja, height=3, bg="#111114", fg=TEXTO, insertbackground=TEXTO, relief="flat", font=(FUENTE, tam_letra(8)), wrap="word")
             self._draft_desc.insert("1.0", self.draft.get("desc", ""))
             self._draft_desc.pack(fill="x", padx=10, pady=4)
             botones = tk.Frame(caja, bg=TARJETA)
@@ -1067,7 +1068,7 @@ class Espacio:
             nota(padre, "No hay otro vuelo con este nombre de lote.")
         else:
             opciones = [f"{f['name']} · {_fecha_corta(f['flight_started_at']) if f.get('flight_started_at') else 'sin fecha'}" for f in otros]
-            elegido = ttk.Combobox(padre, values=opciones, state="readonly", font=(FUENTE, 8))
+            elegido = ttk.Combobox(padre, values=opciones, state="readonly", font=(FUENTE, tam_letra(8)))
             elegido.current(len(opciones) - 1)
             elegido.pack(fill="x", padx=12, pady=2)
             marco = tk.Frame(padre, bg=PANEL)
@@ -1113,7 +1114,7 @@ class Espacio:
         producto.pack(fill="x", padx=12, pady=2)
         nombre = entrada(producto, datos.get("dose_product") or "", 18)
         nombre.pack(side="left", fill="x", expand=True, ipady=3)
-        unidad = ttk.Combobox(producto, values=["kg", "L"], state="readonly", width=4, font=(FUENTE, 8))
+        unidad = ttk.Combobox(producto, values=["kg", "L"], state="readonly", width=4, font=(FUENTE, tam_letra(8)))
         unidad.set(unidad_actual)
         unidad.pack(side="left", padx=(4, 0))
         fila_precio = tk.Frame(padre, bg=PANEL)
@@ -1177,7 +1178,7 @@ class Espacio:
             buttonbackground=TARJETA,
             insertbackground=TEXTO,
             relief="flat",
-            font=(FUENTE, 9),
+            font=(FUENTE, tam_letra(9)),
         )
         cantidad.delete(0, "end")
         cantidad.insert(0, str(self.por_zona))
@@ -1235,17 +1236,17 @@ class Espacio:
         fila(caja, "Clima", _resumen_clima(p.weather.model_dump() if p.weather else None, self.cielo or p.weather_sky))
         etiqueta(padre, "CIELO (OPCIONAL)", tam=8).pack(fill="x", padx=12, pady=(8, 2))
         nombres = ["Automático (Open-Meteo)" if c == "" else c for c in CIELOS]
-        cielo = ttk.Combobox(padre, values=nombres, state="readonly", font=(FUENTE, 8))
+        cielo = ttk.Combobox(padre, values=nombres, state="readonly", font=(FUENTE, tam_letra(8)))
         cielo.current(CIELOS.index(self.cielo) if self.cielo in CIELOS else 0)
         cielo.bind("<<ComboboxSelected>>", lambda _e: setattr(self, "cielo", CIELOS[cielo.current()]))
         cielo.pack(fill="x", padx=12)
-        self._notas = tk.Text(padre, height=6, bg="#111114", fg=TEXTO, insertbackground=TEXTO, relief="flat", font=(FUENTE, 8), wrap="word")
+        self._notas = tk.Text(padre, height=6, bg="#111114", fg=TEXTO, insertbackground=TEXTO, relief="flat", font=(FUENTE, tam_letra(8)), wrap="word")
         self._notas.insert("1.0", self.notas)
         self._notas.bind("<KeyRelease>", lambda _e: setattr(self, "notas", self._notas.get("1.0", "end").strip()))
         self._notas.pack(fill="x", padx=12, pady=6)
         etiqueta(padre, "PUNTOS DE MUESTREO", tam=8).pack(fill="x", padx=12, pady=(4, 2))
         opciones = ["No incluir"] + [f"{n} por zona" for n in range(1, 6)]
-        muestreo = ttk.Combobox(padre, values=opciones, state="readonly", font=(FUENTE, 8))
+        muestreo = ttk.Combobox(padre, values=opciones, state="readonly", font=(FUENTE, tam_letra(8)))
         muestreo.current(self.puntos_informe)
         muestreo.bind("<<ComboboxSelected>>", lambda _e: setattr(self, "puntos_informe", muestreo.current()))
         muestreo.pack(fill="x", padx=12)
@@ -1774,7 +1775,7 @@ def _curva(padre: tk.Frame, titulo: str, flights: list[dict], clave: str, actual
         for (f, valor), (x, y) in zip(puntos, coords):
             color = BLANCO if f["id"] == actual else "#38bdf8"
             canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="")
-            canvas.create_text(x, y - 9, text=formato(valor), fill=SUAVE, font=(FUENTE, 7))
+            canvas.create_text(x, y - 9, text=formato(valor), fill=SUAVE, font=(FUENTE, tam_letra(7)))
 
     canvas.bind("<Configure>", dibujar)
 

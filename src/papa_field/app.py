@@ -15,6 +15,7 @@ import papa_field
 from papa_field import api, backend, configuracion, cosido, portal
 from papa_field.rutas import carpeta_datos, ruta_icono
 from papa_field.widgets import (
+    tam_letra,
     AVISO,
     BLANCO,
     BORDE,
@@ -48,10 +49,6 @@ def main() -> None:
     # Como el lifespan del backend: esquema con Alembic y tareas cortadas marcadas como fallidas.
     backend.iniciar()
     root = tk.Tk()
-    if sys.platform == "darwin":
-        # Tk en Mac cuenta 72 puntos por pulgada y en Windows 96: sin esto, todas las letras
-        # quedan un cuarto más chicas. Retina lo resuelve el sistema.
-        root.tk.call("tk", "scaling", 96 / 72)
     Aplicacion(root)
     root.mainloop()
 
@@ -107,21 +104,21 @@ class Aplicacion:
         marca.grid(row=0, column=0, sticky="w", padx=16, pady=10)
         logo = tk.Canvas(marca, width=24, height=24, bg="#0a0a0b", highlightthickness=0)
         logo.create_rectangle(0, 0, 24, 24, fill=VERDE, outline="")
-        logo.create_text(12, 12, text="P", fill=BLANCO, font=(FUENTE, 11, "bold"))
+        logo.create_text(12, 12, text="P", fill=BLANCO, font=(FUENTE, tam_letra(11), "bold"))
         logo.pack(side="left")
         etiqueta(marca, "Papa Field", fg=TEXTO, bg="#0a0a0b", tam=12, negrita=True).pack(side="left", padx=8)
         nav = tk.Frame(barra, bg="#0a0a0b")
         nav.grid(row=0, column=1)
         self._nav = {}
         for clave, texto, comando in (("proyectos", "Proyectos", self.ver_proyectos), ("deposito", "Depósito", self.ver_deposito)):
-            lbl = tk.Label(nav, text=texto, bg="#0a0a0b", fg=SUAVE, padx=14, pady=14, cursor="hand2", font=(FUENTE, 10))
+            lbl = tk.Label(nav, text=texto, bg="#0a0a0b", fg=SUAVE, padx=14, pady=14, cursor="hand2", font=(FUENTE, tam_letra(10)))
             lbl.pack(side="left")
             lbl.bind("<Button-1>", lambda _e, c=comando: c())
             self._nav[clave] = lbl
         derecha = tk.Frame(barra, bg="#0a0a0b")
         derecha.grid(row=0, column=2, sticky="e", padx=14)
         etiqueta(derecha, "", fg=TENUE, bg="#0a0a0b", tam=8, textvariable=self.estado).pack(side="left", padx=10)
-        ajustes = tk.Label(derecha, text="Configuración", bg="#0a0a0b", fg=SUAVE, cursor="hand2", font=(FUENTE, 9))
+        ajustes = tk.Label(derecha, text="Configuración", bg="#0a0a0b", fg=SUAVE, cursor="hand2", font=(FUENTE, tam_letra(9)))
         ajustes.pack(side="left")
         ajustes.bind("<Button-1>", lambda _e: self.dialogo_configuracion())
         self.cuerpo = tk.Frame(self.root, bg=FONDO)
@@ -132,7 +129,7 @@ class Aplicacion:
     def _limpiar(self, vista: str) -> None:
         for clave, lbl in self._nav.items():
             activa = clave == vista
-            lbl.configure(fg=TEXTO if activa else SUAVE, font=(FUENTE, 10, "bold" if activa else "normal"))
+            lbl.configure(fg=TEXTO if activa else SUAVE, font=(FUENTE, tam_letra(10), "bold" if activa else "normal"))
         for hijo in self.cuerpo.winfo_children():
             hijo.destroy()
         self.espacio = None
@@ -496,7 +493,7 @@ class Aplicacion:
             text=f"{texto}\nElegí la carpeta con las fotos",
             bg=TARJETA,
             fg="#d4d4d8",
-            font=(FUENTE, 9),
+            font=(FUENTE, tam_letra(9)),
             pady=22,
             cursor="hand2",
             highlightthickness=1,

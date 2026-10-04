@@ -45,3 +45,11 @@ def test_script_de_actualizacion_de_mac(tmp_path):
     assert 'ditto -x -k "' in texto and 'open "/Applications/Papa Field.app"' in texto
     # Si el cambio falla, vuelve la app anterior antes de abrirla.
     assert texto.index('mv "/Applications/Papa Field.app.anterior" "/Applications/Papa Field.app"') < texto.index("open ")
+
+
+def test_letras_mas_grandes_en_mac(monkeypatch):
+    # Tk en Mac: 9 pt = 9 píxeles. Se agranda a 13, como las apps de Mac; en Windows queda igual.
+    monkeypatch.setattr(widgets, "ESCALA_LETRA", 1.4)
+    assert widgets.tam_letra(9) == 13 and widgets.tam_letra(8) == 11
+    monkeypatch.setattr(widgets, "ESCALA_LETRA", 1.0)
+    assert widgets.tam_letra(9) == 9
