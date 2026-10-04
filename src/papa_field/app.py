@@ -90,6 +90,23 @@ class Aplicacion:
             self.ver_proyectos()
         self.vigilar_cosidos()
         root.after(3000, self._portal_al_abrir)
+        root.after(2000, self._nodo_al_abrir)
+
+    def _nodo_al_abrir(self) -> None:
+        """Si esta computadora cose para la web, que Surco esté prendido: al actualizar la app el
+        instalador lo cierra y si no volvería recién en el próximo inicio de Windows."""
+        if sys.platform != "win32":
+            return
+        from papa_field import nodo
+
+        def trabajo():
+            try:
+                if nodo.arranca_con_windows() and not nodo.contesta():
+                    nodo.encender()
+            except Exception:  # noqa: BLE001 - la app abre igual; queda anotado para el portal
+                logging.exception("No se pudo prender Surco para la web")
+
+        threading.Thread(target=trabajo, daemon=True, name="surco-web").start()
 
     # --- marco --------------------------------------------------------------------------
 

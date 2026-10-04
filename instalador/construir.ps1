@@ -139,4 +139,6 @@ $informe = Join-Path $env:LOCALAPPDATA "Papa Field\autoprueba.txt"
 & (Join-Path $destino "python\python.exe") -m papa_field --autoprueba
 if (-not (Select-String -Path $informe -Pattern "Todo bien" -Quiet)) { Get-Content $informe; throw "La autoprueba de la app instalada falló." }
 Get-Content $informe -Tail 1
+# Si esta computadora cose para la web, Surco vuelve a prenderse (la instalación lo cerró).
+& (Join-Path $destino "python\python.exe") -c "from papa_field import nodo; nodo.arranca_con_windows() and nodo.encender()"
 Write-Host "Listo: $destino"
