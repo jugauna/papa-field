@@ -433,6 +433,65 @@ def apagar() -> None:
     (carpeta() / "nodo.pid").unlink(missing_ok=True)
 
 
+REGLA = "Papa Field - Surco para la web"
+
+
+def _python_servicio() -> str:
+    return _comando()[0][0]
+
+
+def firewall_permite() -> bool:
+    """Hay una regla que deja entrar al puerto 3001 y ninguna que bloquee al Python del servicio
+    (en Windows, una regla de bloqueo gana siempre). Se consulta sin ser administrador."""
+    import subprocess
+
+    script = (
+        "$p = $env:PF_PYTHON; "
+        "$f = Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $p } | Get-NetFirewallRule; "
+        "$bloquea = @($f | Where-Object { $_.Action -eq 'Block' -and $_.Enabled -eq 'True' }).Count; "
+        "$permite = @(Get-NetFirewallRule -DisplayName $env:PF_REGLA -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' }).Count; "
+        "if ($bloquea -eq 0 -and $permite -gt 0) { 'si' } else { 'no' }"
+    )
+    entorno = dict(os.environ, PF_PYTHON=_python_servicio(), PF_REGLA=REGLA)
+    resultado = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", script], env=entorno, capture_output=True, text=True,
+        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return resultado.stdout.strip() == "si"
+
+
+def permitir_en_firewall() -> None:
+    """Pide permiso de administrador (UAC) una vez: borra las reglas que bloquean al Python del
+    servicio (Windows las crea si se contesta "no" o si la red es pública) y deja entrar al puerto
+    3001 solo desde la red local. La ruta del Python no cambia al actualizar la app."""
+    import subprocess
+
+    def comillas(texto: str) -> str:
+        return "'" + texto.replace("'", "''") + "'"
+
+    python, regla = comillas(_python_servicio()), comillas(REGLA)
+    script = carpeta() / "permitir-firewall.ps1"
+    script.write_text(
+        "\n".join([
+            f"Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -eq {python} }} | Get-NetFirewallRule |",
+            "    Where-Object { $_.Action -eq 'Block' } | Remove-NetFirewallRule",
+            f"Remove-NetFirewallRule -DisplayName {regla} -ErrorAction SilentlyContinue",
+            f"New-NetFirewallRule -DisplayName {regla} -Direction Inbound -Action Allow -Protocol TCP -LocalPort {PUERTO} "
+            f"-Program {python} -RemoteAddress LocalSubnet -Profile Any | Out-Null",
+            "",
+        ]),
+        encoding="utf-8-sig",
+    )
+    elevar = (
+        "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
+        "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',('\"' + $env:PF_SCRIPT + '\"')"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", elevar], env=dict(os.environ, PF_SCRIPT=str(script)),
+                   capture_output=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if not firewall_permite():
+        raise RuntimeError("No se pudo permitir Surco en el firewall de Windows (¿se canceló el permiso?)")
+
+
 def _carpeta_inicio() -> Path:
     return Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 

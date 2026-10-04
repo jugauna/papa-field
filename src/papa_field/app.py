@@ -658,7 +658,36 @@ class Aplicacion:
             activeforeground=TEXTO,
             selectcolor=TARJETA,
         ).pack(anchor="w", padx=14, pady=(4, 0))
-        nota(ventana, "La web le manda las fotos por la red local al puerto 3001, como a NodeODM. La primera vez Windows pregunta si deja pasar a Python: permitilo en redes privadas.", ancho=440)
+        nota(ventana, "La web le manda las fotos por la red local al puerto 3001, como a NodeODM.", ancho=440)
+        firewall = tk.Frame(ventana, bg=PANEL)
+        firewall.pack(fill="x", padx=18)
+
+        def permitir():
+            for hijo in firewall.winfo_children():
+                hijo.destroy()
+            etiqueta(firewall, "Esperando el permiso de administrador…", fg=AVISO, tam=8).pack(anchor="w")
+
+            def trabajo():
+                try:
+                    nodo.permitir_en_firewall()
+                    texto, color = "Firewall: la red local ya puede llegar a Surco.", "#86efac"
+                except RuntimeError as exc:
+                    texto, color = str(exc), "#fca5a5"
+
+                def mostrar():
+                    for hijo in firewall.winfo_children():
+                        hijo.destroy()
+                    etiqueta(firewall, texto, fg=color, tam=8, wraplength=440).pack(anchor="w")
+
+                self.en_ventana(lambda: firewall.winfo_exists() and mostrar())
+
+            threading.Thread(target=trabajo, daemon=True).start()
+
+        def ofrecer_firewall():
+            if not firewall.winfo_exists():
+                return
+            etiqueta(firewall, "El firewall de Windows no deja que la web llegue a Surco.", fg=AVISO, tam=8).pack(anchor="w")
+            boton(firewall, "Permitir en el firewall (pide administrador)", permitir).pack(anchor="w", pady=(2, 0))
 
         def revisar():
             motor = nodo.contesta()
@@ -668,6 +697,9 @@ class Aplicacion:
                 "": ("Surco para la web: apagado.", TENUE),
             }.get(motor, (f"El puerto 3001 lo usa otro programa ({motor}).", AVISO))
             self.en_ventana(lambda: estado.winfo_exists() and estado.configure(text=texto[0], fg=texto[1]))
+            # Consultar el firewall tarda unos segundos: va después del estado del motor.
+            if nodo.arranca_con_windows() and not nodo.firewall_permite():
+                self.en_ventana(ofrecer_firewall)
 
         threading.Thread(target=revisar, daemon=True).start()
         return activo

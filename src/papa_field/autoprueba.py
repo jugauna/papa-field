@@ -89,9 +89,14 @@ def main() -> int:
     salida = carpeta_datos() / "autoprueba.txt"
     lineas: list[str] = []
     ok = True
+    from papa_field import configuracion
+
+    # El informe de prueba se arma sin el mapa satelital (sin internet), pero la elección de la
+    # persona vuelve como estaba: antes cada instalación le dejaba el satelital apagado.
+    satelital = configuracion.leer().get("mapa_satelital", True)
     try:
         import papa_field
-        from papa_field import backend, configuracion, render
+        from papa_field import backend, render
 
         temporal = Path(tempfile.mkdtemp(prefix="papa-field-autoprueba-"))
         backend.usar_carpeta(temporal)
@@ -124,8 +129,7 @@ def main() -> int:
             render.estilo_de("rescale=-0.2,0.3&colormap_name=rdylgn"),
         )
         pasos.append(("Render del mapa", f"{imagen.shape[1]}x{imagen.shape[0]}"))
-        # Con las zonas salpicadas del mosaico de prueba, el muestreo de la web tarda minutos
-        # (ver PARIDAD.md). Se prueba con zonas simples: lo que importa es el proceso aparte.
+        # Se prueba con zonas simples: lo que importa es el proceso aparte con tope de tiempo.
         otro = api.crear_proyecto("Autoprueba muestreo")
         pasos.append(("Muestreo en proceso aparte", f"{len(_muestreo_simple(api, otro.id))} puntos"))
         pasos.append(("Surco: motor y proceso aparte", _surco(temporal)))
@@ -136,5 +140,7 @@ def main() -> int:
         ok = False
         lineas.append("FALLÓ")
         lineas.append(traceback.format_exc())
+    finally:
+        configuracion.guardar(mapa_satelital=satelital)
     salida.write_text("\n".join(lineas) + "\n", encoding="utf-8")
     return 0 if ok else 1
