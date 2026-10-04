@@ -81,8 +81,11 @@ def copiar(desde: Path, destino: Path) -> None:
     """La versión instalada se aparta primero (renombrar es instantáneo) y se borra recién cuando
     la nueva quedó copiada entera. Si algo falla en el medio, vuelve la anterior."""
     destino.mkdir(parents=True, exist_ok=True)
-    anterior = destino / ".anterior"
-    shutil.rmtree(anterior, ignore_errors=True)
+    # Un nombre nuevo cada vez: Windows puede tardar en soltar la carpeta de la vez anterior
+    # (quedaba "pendiente de borrar" y crearla de nuevo fallaba).
+    for sobra in destino.glob(".anterior*"):
+        shutil.rmtree(sobra, ignore_errors=True)
+    anterior = destino / f".anterior-{time.strftime('%Y%m%d%H%M%S')}"
     anterior.mkdir()
     for nombre in CARPETAS + ARCHIVOS + VIEJOS:
         if (destino / nombre).exists():
@@ -101,7 +104,7 @@ def copiar(desde: Path, destino: Path) -> None:
                 nuevo.unlink()
         for viejo in anterior.iterdir():
             viejo.rename(destino / viejo.name)
-        anterior.rmdir()
+        shutil.rmtree(anterior, ignore_errors=True)
         raise
     shutil.rmtree(anterior, ignore_errors=True)
 
@@ -235,6 +238,8 @@ def main() -> None:
                 print(f"Papa Field quedó instalado en {destino}")
     except Exception as exc:  # noqa: BLE001 - se le muestra a la persona
         _anotar(f"Falló: {exc}")
+        if args.esperar and not args.desinstalar and (destino / "python" / "pythonw.exe").is_file():
+            abrir(destino)  # una actualización que falla deja abierta la versión que estaba
         if sys.stdout is not None:
             print(f"No se pudo: {exc}")
         else:

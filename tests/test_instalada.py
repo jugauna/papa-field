@@ -54,7 +54,7 @@ def test_instalar_reemplaza_la_version_y_borra_lo_de_inno(tmp_path):
     instalar.copiar(nueva, destino)
     assert (destino / "src" / "version.txt").read_text(encoding="utf-8") == "0.9.3"
     assert not (destino / "unins000.exe").exists() and not (destino / "_internal").exists()
-    assert not (destino / ".anterior").exists()
+    assert not list(destino.glob(".anterior*"))
 
 
 def test_si_la_copia_falla_vuelve_la_version_anterior(tmp_path, monkeypatch):
@@ -76,4 +76,16 @@ def test_si_la_copia_falla_vuelve_la_version_anterior(tmp_path, monkeypatch):
         instalar.copiar(nueva, destino)
     assert (destino / "python" / "version.txt").read_text(encoding="utf-8") == "0.9.2"
     assert (destino / "web_commit.txt").read_text(encoding="utf-8") == "0.9.2"
-    assert not (destino / ".anterior").exists()
+    assert not list(destino.glob(".anterior*"))
+
+
+def test_una_sobra_de_la_vez_anterior_no_frena_la_instalacion(tmp_path):
+    """Windows a veces deja la carpeta de respaldo anterior a medio borrar."""
+    from papa_field import instalar
+
+    nueva, destino = tmp_path / "nueva", tmp_path / "Papa Field"
+    _version(nueva, "0.9.4")
+    _version(destino, "0.9.3")
+    (destino / ".anterior").mkdir()
+    instalar.copiar(nueva, destino)
+    assert (destino / "src" / "version.txt").read_text(encoding="utf-8") == "0.9.4"
