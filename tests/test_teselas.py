@@ -25,3 +25,19 @@ def test_cartel_se_reemplaza_por_el_zoom_anterior(monkeypatch):
     monkeypatch.setattr(teselas, "_tesela_cruda", lambda z, x, y, bajar: crudas.get((z, x, y)))
     hija = teselas.tesela(18, 11, 21, bajar=False)  # x e y impares: cuarto de abajo a la derecha
     assert hija.size == (256, 256) and hija.getpixel((128, 128)) == (200, 40, 40)
+
+
+def test_vista_grande_baja_de_zoom_en_vez_de_quedar_vacia(monkeypatch):
+    """Pantalla de mucha resolución alejada (como la Yoga): antes pasaba el tope y no había fondo."""
+    pedidas = []
+
+    def falsa(z, x, y, bajar):
+        pedidas.append(z)
+        return Image.new("RGB", (256, 256), (10, 120, 30))
+
+    monkeypatch.setattr(teselas, "tesela", falsa)
+    cx, cy, res = -6416856.0, -4549279.0, 4.6
+    caja = (cx - 980 * res, cy - 675 * res, cx + 980 * res, cy + 675 * res)
+    imagen, faltan = teselas.componer(caja, 1960, 1350, bajar=False)
+    assert not faltan and pedidas and len(pedidas) <= teselas.MAX_TESELAS
+    assert set(pedidas) == {15} and imagen.getpixel((980, 675)) == (10, 120, 30)

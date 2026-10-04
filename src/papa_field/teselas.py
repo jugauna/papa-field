@@ -22,6 +22,7 @@ ORIGEN = 20037508.342789244
 TAM = 256
 # Como la fuente "esri" de MapCanvas.tsx: hasta 18 y después se estira.
 ZOOM_MAX = 18
+MAX_TESELAS = 120
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="teselas")
 _bloqueo = threading.Lock()
 _fallidas: set[tuple[int, int, int]] = set()
@@ -77,20 +78,27 @@ def _tesela_cruda(z: int, x: int, y: int, bajar: bool) -> Image.Image | None:
     return imagen
 
 
+def _rango(caja: tuple[float, float, float, float], z: int) -> tuple[int, int, int, int, float]:
+    lado = 2 * ORIGEN / (2**z)
+    limite = 2**z - 1
+    x0 = max(0, int(math.floor((caja[0] + ORIGEN) / lado)))
+    x1 = min(limite, int(math.floor((caja[2] + ORIGEN) / lado)))
+    y0 = max(0, int(math.floor((ORIGEN - caja[3]) / lado)))
+    y1 = min(limite, int(math.floor((ORIGEN - caja[1]) / lado)))
+    return x0, x1, y0, y1, lado
+
+
 def componer(caja: tuple[float, float, float, float], ancho: int, alto: int, bajar: bool) -> tuple[Image.Image, bool]:
     """Imagen del mapa base para la caja (Web Mercator). Devuelve también si faltaron teselas."""
     resolucion = (caja[2] - caja[0]) / max(1, ancho)
     z = max(0, min(ZOOM_MAX, int(math.ceil(math.log2(2 * ORIGEN / TAM / max(resolucion, 1e-6))))))
-    lado = 2 * ORIGEN / (2**z)
-    x0 = int(math.floor((caja[0] + ORIGEN) / lado))
-    x1 = int(math.floor((caja[2] + ORIGEN) / lado))
-    y0 = int(math.floor((ORIGEN - caja[3]) / lado))
-    y1 = int(math.floor((ORIGEN - caja[1]) / lado))
-    limite = 2**z - 1
-    x0, x1 = max(0, x0), min(limite, x1)
-    y0, y1 = max(0, y0), min(limite, y1)
-    if (x1 - x0 + 1) * (y1 - y0 + 1) > 120:
-        return Image.new("RGB", (ancho, alto), (16, 22, 18)), False
+    # En pantallas de mucha resolución la vista pide más teselas que el tope: se baja de zoom
+    # (un poco menos nítido) en vez de dejar el fondo vacío, que pasaba al alejarse en la Yoga.
+    while True:
+        x0, x1, y0, y1, lado = _rango(caja, z)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) <= MAX_TESELAS or z == 0:
+            break
+        z -= 1
     lienzo = Image.new("RGB", ((x1 - x0 + 1) * TAM, (y1 - y0 + 1) * TAM), (16, 22, 18))
     faltan = False
     pares = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
