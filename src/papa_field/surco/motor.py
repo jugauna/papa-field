@@ -519,9 +519,13 @@ def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, re
     """DSM con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto (que también
     sale de los puntos dispersos): mediana de alturas por celda, huecos chicos rellenados con
     la vecina y sin dato lejos de los puntos. Alturas sobre el elipsoide, como el .MRK."""
-    puntos = np.array([p.xyz for p in rec.points3D.values() if p.track.length() >= 3 and p.error < 2.0], dtype=np.float64)
-    if len(puntos) < 100:
+    # Vistos en 3 fotos o más y sin el cuarto de error más alto. El error está en píxeles de la
+    # foto entera (la búsqueda de puntos es sobre una achicada), así que un tope fijo no sirve.
+    vistos = [p for p in rec.points3D.values() if p.track.length() >= 3]
+    if len(vistos) < 100:
         return False
+    tope = float(np.percentile([p.error for p in vistos], 75))
+    puntos = np.array([p.xyz for p in vistos if p.error <= tope], dtype=np.float64)
     x0, y1 = puntos[:, 0].min(), puntos[:, 1].max()
     ancho = int(math.ceil((puntos[:, 0].max() - x0) / celda)) + 1
     alto = int(math.ceil((y1 - puntos[:, 1].min()) / celda)) + 1
@@ -533,11 +537,16 @@ def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, re
     zs = puntos[orden, 2]
     alturas = np.full((alto, ancho), np.nan, np.float32)
     alturas.flat[unicas] = [zs[i + c // 2] for i, c in zip(inicio, cuenta)]
-    # Sin dato a más de 4 m del punto más cercano: fuera del vuelo no se inventa relieve.
+    # Sin dato a más de 4 m del punto más cercano y conectado con el borde: fuera del vuelo no se
+    # inventa relieve. Los huecos de adentro (agua, pasto parejo: sin puntos) se rellenan, como ODM.
     vacio = np.isnan(alturas).astype(np.uint8)
-    lejos = cv2.distanceTransform(vacio, cv2.DIST_L2, 5) * celda > 4.0
+    lejos = (cv2.distanceTransform(vacio, cv2.DIST_L2, 5) * celda > 4.0).astype(np.uint8)
+    borde = np.ones((alto + 2, ancho + 2), np.uint8)  # un marco "lejos" para arrancar el relleno
+    borde[1:-1, 1:-1] = lejos
+    cv2.floodFill(borde, None, (0, 0), 2)
+    lejos = borde[1:-1, 1:-1] == 2
     relleno = alturas.copy()
-    for _ in range(int(4.0 / celda) + 1):
+    while True:
         faltan = np.isnan(relleno)
         if not faltan.any():
             break
