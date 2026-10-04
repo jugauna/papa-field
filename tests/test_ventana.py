@@ -155,3 +155,52 @@ def test_proyectos_y_deposito(root, fixtures):
     app.ver_proyectos()
     root.update()
     assert app.espacio is None and app.error.get() == ""
+
+
+class _Evento:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+
+
+def test_elegir_zona_en_el_mapa_y_mover_y_sumar_vertices(root, lote_con_vari):
+    """Como MapCanvas.tsx: clic con "Mover" elige la zona; sus vértices se arrastran y un clic en
+    el medio de un lado suma uno. La geometría se guarda con PATCH."""
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    from app.core.config import settings
+
+    with rasterio.open(settings.projects_dir / lote_con_vari / "orthomosaic_cog.tif") as orto:
+        oeste, sur, este, norte = transform_bounds(orto.crs, "EPSG:4326", *orto.bounds)
+    dx, dy = (este - oeste) / 4, (norte - sur) / 4
+    cuadrado = [[oeste + dx, sur + dy], [este - dx, sur + dy], [este - dx, norte - dy], [oeste + dx, norte - dy]]
+    zona = api.crear_zona(lote_con_vari, geojson={"type": "Polygon", "coordinates": [cuadrado + [cuadrado[0]]]})
+    espacio = _abrir(root, lote_con_vari).espacio
+    visor = espacio.visor
+    _esperar(root, lambda: any(z["id"] == zona.id for z in visor.zonas))
+
+    def clic(x, y, hasta=None):
+        visor._pulsar(_Evento(x, y))
+        if hasta:
+            visor._mover(_Evento(*hasta))
+        visor._soltar(_Evento(*(hasta or (x, y))))
+        root.update()
+
+    centro = visor.lonlat_a_pantalla((oeste + este) / 2, (sur + norte) / 2)
+    clic(*centro)
+    assert espacio.seleccion == zona.id
+    # Arrastrar el primer vértice 30 píxeles a la izquierda.
+    x0, y0 = visor.lonlat_a_pantalla(*cuadrado[0])
+    clic(x0, y0, hasta=(x0 - 30, y0))
+    _esperar(root, lambda: not espacio.app.ocupado.get())
+    movida = next(z for z in api.zonas(lote_con_vari) if z.id == zona.id)
+    assert movida.geojson["coordinates"][0][0][0] < cuadrado[0][0]
+    # Clic en el medio del lado de abajo: un vértice más.
+    _esperar(root, lambda: visor._anillo_editable() and visor._anillo_editable()[0][0] < cuadrado[0][0])
+    a, b = visor._anillo_editable()[0], visor._anillo_editable()[1]
+    clic(*visor.lonlat_a_pantalla((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    _esperar(root, lambda: len(next(z for z in api.zonas(lote_con_vari) if z.id == zona.id).geojson["coordinates"][0]) == 6)
+    # Clic fuera de toda zona: ninguna elegida.
+    clic(3, 3)
+    assert espacio.seleccion is None
+    assert espacio.app.error.get() == ""

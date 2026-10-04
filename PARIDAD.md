@@ -35,13 +35,14 @@ La web (`papa-analytics`) es la referencia. Papa Field es su versión de escrito
 
 - **Sin login ni roles**: la desktop la usa una persona.
 - **Muestreo en un proceso aparte con tope de tiempo**: mismos puntos, pero si no termina se corta (ver abajo).
+- **"Usar mosaico de prueba"** aparece solo si el proyecto todavía no tiene ortomosaico (ver el problema 4 de la web).
 - **Ecualización del histograma**: la desktop colorea en forma continua según la distribución; la web probablemente deja casi todo transparente (ver abajo).
 - **Extras**: actualizaciones y aviso de errores con el portal (`papa-portal`), "Ver avance del cosido", Configuración (organización y contacto del informe, mapa satelital) y `--autoprueba`.
 
 ## Falta en la desktop
 
-- Cancelar un cosido en curso y el porcentaje de avance (ODM local no lo informa como NodeODM).
-- Elegir una zona tocándola en el mapa (se elige en Anotaciones).
+Nada de la web, al commit de arriba. Lo último que faltaba (cancelar el cosido con su avance, y
+elegir una zona tocándola en el mapa y mover o sumar sus vértices, como `MapCanvas.tsx`) ya está.
 
 ## Problemas de la web
 
@@ -49,6 +50,7 @@ Abiertos:
 1. **El muestreo se cuelga y llena la memoria con zonas muy salpicadas** (`muestreo.py`, `geom.buffer(-INSET_M)`). Se reproduce con el mosaico de prueba → VARI → Detectar lote → Generar zonas → Muestreo. Pasó los 11 GB de RAM.
 2. **La ecualización del histograma deja casi todo transparente**: `rasterStyle.ts` arma 17 colores y rio-tiler 6.8 (TiTiler 0.18.5) colorea solo esos 17 de 256 valores (probado).
 3. `ProjectOut.field_name` nunca se completa en `_project_out`. Hoy no molesta: el frontend lee el lote de Cultivo.
+4. **"Crear mosaico de prueba" pisa el ortomosaico y el DSM reales sin confirmar** (`LayerPanel.tsx`, siempre visible; `POST /rasters/sample` hace `upsert_layer` de los dos). Así se perdieron los de LOTE OTAMENDI en el servidor el 30/09: sus COG pesan exactamente lo mismo que los del mosaico de prueba (239.899 y 7.818 bytes).
 
 Corregidos en la web: el interruptor del satelital que no se aplicaba mientras bajaban teselas (`aa71995`, `4f0d3a2`; el mapa de la desktop no lo tenía), las zonas que no aparecían si cargaban antes que el mapa (`230b36b`) y la fecha y el clima tomados de otro vuelo (`42b987f`).
 

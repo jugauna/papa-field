@@ -62,6 +62,13 @@ class Visor:
         self.al_dibujar = al_dibujar
         self.al_medir = al_medir or (lambda _texto: None)
         self.herramienta = "pan"
+        # Como MapCanvas.tsx: con "Mover", un clic elige la zona de abajo (o ninguna) y la zona
+        # elegida muestra sus vértices para arrastrarlos o sumar uno en el medio de un lado.
+        self.al_elegir = lambda _zone_id: None
+        self.al_editar = lambda _zone_id, _geojson: None
+        self._vertice: int | None = None  # índice del vértice que se arrastra
+        self._edicion: list[tuple[float, float]] | None = None  # anillo mientras se arrastra
+        self._clic: tuple[int, int] | None = None  # dónde se apretó, para distinguir clic de arrastre
         self.capas: list[CapaVista] = []
         self.zonas: list[dict] = []
         self.puntos: list[dict] = []
@@ -539,6 +546,14 @@ class Visor:
             x, y = self.lonlat_a_pantalla(punto["lon"], punto["lat"])
             c.create_oval(x - 6, y - 6, x + 6, y + 6, fill=punto.get("color") or "#ffffff", outline="#ffffff", width=2, tags="dibujo")
         amarillo = "#f472b6"
+        anillo = self._anillo_editable()
+        if anillo:
+            pantalla = [self.lonlat_a_pantalla(*punto) for punto in anillo]
+            for (xa, ya), (xb, yb) in zip(pantalla, pantalla[1:] + pantalla[:1]):
+                xm, ym = (xa + xb) / 2, (ya + yb) / 2
+                c.create_oval(xm - 3, ym - 3, xm + 3, ym + 3, fill="#ffffff", outline="", stipple="gray50", tags="dibujo")
+            for x, y in pantalla:
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, fill="#ffffff", outline=amarillo, width=2, tags="dibujo")
         if self._puntos:
             pantalla = [self.lonlat_a_pantalla(*punto) for punto in self._puntos]
             if self._cursor is not None:
@@ -606,9 +621,55 @@ class Visor:
 
     # --- mouse ----------------------------------------------------------------------
 
+    def _anillo_editable(self) -> list[tuple[float, float]]:
+        """Anillo exterior (lon/lat, sin repetir el primero) de la zona elegida si es un polígono
+        simple; las zonas de varias partes no se editan, como en la web."""
+        if self._edicion is not None:
+            return self._edicion
+        if self.herramienta != "pan" or not self.seleccion or self._puntos:
+            return []
+        zona = next((z for z in self.zonas if z["id"] == self.seleccion), None)
+        if zona is None:
+            return []
+        geom = json.loads(zona["geojson_texto"])
+        if geom.get("type") != "Polygon" or not geom.get("coordinates"):
+            return []
+        anillo = [tuple(punto[:2]) for punto in geom["coordinates"][0]]
+        if len(anillo) > 1 and anillo[0] == anillo[-1]:
+            anillo = anillo[:-1]
+        return anillo if len(anillo) >= 3 else []
+
+    def _cerca(self, x: float, y: float, puntos, radio: float = 8.0) -> int | None:
+        for indice, punto in enumerate(puntos):
+            px, py = self.lonlat_a_pantalla(*punto)
+            if math.hypot(x - px, y - py) <= radio:
+                return indice
+        return None
+
+    def _zona_en(self, x: float, y: float) -> str | None:
+        """La zona dibujada más arriba bajo el cursor (queryRenderedFeatures de zones-fill)."""
+        from shapely.geometry import Point
+
+        punto = Point(*self.a_lonlat(x, y))
+        for zona in reversed(self.zonas):
+            if zona["id"] == "borrador":
+                continue
+            try:
+                if shape(json.loads(zona["geojson_texto"])).contains(punto):
+                    return zona["id"]
+            except (ValueError, TypeError, KeyError):
+                continue
+        return None
+
     def _pulsar(self, evento: tk.Event) -> None:
         self.canvas.focus_set()
         if self.herramienta == "pan":
+            self._clic = (evento.x, evento.y)
+            anillo = self._anillo_editable()
+            indice = self._cerca(evento.x, evento.y, anillo) if anillo else None
+            if indice is not None:
+                self._vertice, self._edicion = indice, list(anillo)
+                return
             self._arrastre = (evento.x, evento.y, self.cx, self.cy)
             return
         punto = self.a_lonlat(evento.x, evento.y)
@@ -625,6 +686,10 @@ class Visor:
         self._cursor = (evento.x, evento.y)
 
     def _mover(self, evento: tk.Event) -> None:
+        if self._vertice is not None and self._edicion is not None:
+            self._edicion[self._vertice] = self.a_lonlat(evento.x, evento.y)
+            self._dibujar_vectores()
+            return
         if self.herramienta == "pan" and self._arrastre is not None:
             x0, y0, cx, cy = self._arrastre
             self.cx = cx - (evento.x - x0) * self.res
@@ -645,6 +710,28 @@ class Visor:
     def _soltar(self, evento: tk.Event) -> None:
         if self.herramienta == "pan":
             self._arrastre = None
+            clic = self._clic is not None and math.hypot(evento.x - self._clic[0], evento.y - self._clic[1]) < 4
+            self._clic = None
+            if self._vertice is not None:
+                anillo, self._vertice, self._edicion = self._edicion, None, None
+                if not clic and anillo and len(anillo) >= 3 and self.seleccion:
+                    self.al_editar(self.seleccion, _poligono(anillo))
+                self._dibujar_vectores()
+                return
+            if not clic:
+                return
+            anillo = self._anillo_editable()
+            if anillo and self.seleccion:
+                medios = [
+                    ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(anillo, anillo[1:] + anillo[:1])
+                ]
+                lado = self._cerca(evento.x, evento.y, medios)
+                if lado is not None:
+                    nuevo = list(anillo)
+                    nuevo.insert(lado + 1, medios[lado])
+                    self.al_editar(self.seleccion, _poligono(nuevo))
+                    return
+            self.al_elegir(self._zona_en(evento.x, evento.y))
             return
         if self._inicio is None:
             return
@@ -712,6 +799,11 @@ class Visor:
         self.canvas.create_image(x0, y0, image=self._foto, anchor="nw", tags="mapa")
         self.canvas.tag_lower("mapa")
         self._dibujar_vectores()
+
+
+def _poligono(anillo: list[tuple[float, float]]) -> dict:
+    puntos = [list(punto) for punto in anillo]
+    return {"type": "Polygon", "coordinates": [puntos + [puntos[0]]]}
 
 
 def _cache_grilla(clave: str):

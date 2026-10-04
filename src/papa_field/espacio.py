@@ -153,6 +153,8 @@ class Espacio:
         centro.grid_rowconfigure(0, weight=1)
         centro.grid_columnconfigure(0, weight=1)
         self.visor = Visor(centro, self._al_dibujar, self._al_medir)
+        self.visor.al_elegir = self._elegir_desde_mapa
+        self.visor.al_editar = self._editar_desde_mapa
         self.visor.set_satelital(bool(self.app.config.get("mapa_satelital", True)))
         self.visor.canvas.grid(row=0, column=0, sticky="nsew")
         barra = tk.Frame(centro, bg="#18181b", highlightthickness=1, highlightbackground=BORDE)
@@ -513,6 +515,10 @@ class Espacio:
         boton(acciones, "Importar ortomosaico", lambda: self.importar("orthomosaic")).pack(fill="x", pady=2)
         boton(acciones, "Importar DSM", lambda: self.importar("dsm")).pack(fill="x", pady=2)
         boton(acciones, "Ajustar al ortomosaico", self.ajustar_mapa).pack(fill="x", pady=2)
+        if self.capa("orthomosaic"):
+            # Con un ortomosaico real no se ofrece: el mosaico de prueba lo reemplaza junto con el
+            # DSM, sin confirmar. Así se perdió el de LOTE OTAMENDI en la web (30/09).
+            return
         Boton(
             acciones,
             text="Usar mosaico de prueba",
@@ -1281,6 +1287,9 @@ class Espacio:
         )
 
     def muestra(self) -> None:
+        if self.capa("orthomosaic"):
+            self.app.error.set("Este proyecto ya tiene ortomosaico: el de prueba lo reemplazaría.")
+            return
         self._tarea(
             "Generando mosaico de prueba…",
             lambda: api.mosaico_de_prueba(self.project.id),
@@ -1367,6 +1376,26 @@ class Espacio:
         self.dibujar_tab()
         if zone_id not in self.stats:
             self._estadistica(zone_id)
+
+    def _elegir_desde_mapa(self, zone_id: str | None) -> None:
+        """Clic en el mapa con "Mover": la zona de abajo o ninguna (onSelectZone de MapCanvas)."""
+        if zone_id == self.seleccion:
+            return
+        if zone_id is None:
+            self.seleccion = None
+            self.refrescar_mapa()
+            self.dibujar_tab()
+            return
+        self.elegir_zona(zone_id)
+
+    def _editar_desde_mapa(self, zone_id: str, geojson: dict) -> None:
+        """Vértice arrastrado o agregado: updateZoneGeom de useZones.ts (PATCH con la geometría)."""
+        self.stats.pop(zone_id, None)
+        self._accion(
+            lambda: api.actualizar_zona(self.project.id, zone_id, geojson=geojson),
+            "No se pudo guardar la zona",
+            self._despues_de_zonas,
+        )
 
     def _accion(self, funcion, error: str, despues=None) -> bool:
         """Una llamada corta a la API; si sale bien, recarga."""
