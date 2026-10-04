@@ -55,7 +55,32 @@ def _surco(temporal: Path) -> str:
     fin = surco._leer(trabajo / surco.FIN)
     if not fin or "pedido" not in fin.get("mensaje", ""):
         raise RuntimeError(f"El proceso de Surco no contestó como se esperaba: {fin}")
-    return f"pycolmap {pycolmap.__version__}, OpenCV {cv2.__version__}, proceso aparte responde"
+    return f"pycolmap {pycolmap.__version__}, OpenCV {cv2.__version__}, proceso aparte responde, {_multiespectral()}"
+
+
+def _multiespectral() -> str:
+    """El módulo multiespectral viaja en el .exe y alinea: una banda corrida 12 y 7 píxeles, en la
+    misma escena de lotes, alambrados y árboles que tests/test_surco.py."""
+    import cv2
+    import numpy as np
+
+    from papa_field.surco import multiespectral
+
+    rng = np.random.default_rng(3)
+    base = np.full((600, 800), 300, np.float32)
+    for _ in range(25):
+        x, y, w, h = (int(v) for v in rng.integers([0, 0, 40, 40], [760, 560, 220, 160]))
+        cv2.rectangle(base, (x, y), (x + w, y + h), float(rng.integers(100, 900)), -1)
+    for _ in range(12):
+        cv2.line(base, tuple(int(v) for v in rng.integers(0, 600, 2)), tuple(int(v) for v in rng.integers(0, 800, 2)), 1000.0, 2)
+    for _ in range(30):
+        cv2.circle(base, tuple(int(v) for v in rng.integers([0, 0], [800, 600])), int(rng.integers(4, 15)), 50.0, -1)
+    corrida = np.linalg.inv(np.array([[1, 0, -12.0], [0, 1, 7.0], [0, 0, 1]], np.float32))
+    banda = cv2.warpPerspective(base, corrida, (800, 600))
+    medida = multiespectral._ecc(multiespectral._bordes(base), multiespectral._bordes(banda), factor=0.5)
+    if medida is None or abs(medida[1][0, 2] - 12) > 0.5 or abs(medida[1][1, 2] + 7) > 0.5:
+        raise RuntimeError(f"La alineación de bandas no recuperó el corrimiento: {medida}")
+    return "alineación de bandas bien"
 
 
 def main() -> int:
