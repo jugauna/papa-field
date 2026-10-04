@@ -31,3 +31,49 @@ def test_el_script_de_actualizacion_reabre_con_pythonw_si_falla(tmp_path):
         exe=r"C:\Programs\Papa Field\python\pythonw.exe", argumentos='-ArgumentList "-m", "papa_field"', tarea="t",
     )
     assert 'if ($proceso.ExitCode -ne 0) { Start-Process -FilePath "C:\Programs\Papa Field\python\pythonw.exe" -ArgumentList "-m", "papa_field" }' in texto
+
+
+def _version(carpeta, texto):
+    from papa_field import instalar
+
+    for nombre in instalar.CARPETAS:
+        (carpeta / nombre).mkdir(parents=True, exist_ok=True)
+        (carpeta / nombre / "version.txt").write_text(texto, encoding="utf-8")
+    for nombre in instalar.ARCHIVOS:
+        (carpeta / nombre).write_text(texto, encoding="utf-8")
+
+
+def test_instalar_reemplaza_la_version_y_borra_lo_de_inno(tmp_path):
+    from papa_field import instalar
+
+    nueva, destino = tmp_path / "nueva", tmp_path / "Papa Field"
+    _version(nueva, "0.9.3")
+    _version(destino, "0.9.2")
+    (destino / "unins000.exe").write_text("viejo", encoding="utf-8")
+    (destino / "_internal").mkdir()
+    instalar.copiar(nueva, destino)
+    assert (destino / "src" / "version.txt").read_text(encoding="utf-8") == "0.9.3"
+    assert not (destino / "unins000.exe").exists() and not (destino / "_internal").exists()
+    assert not (destino / ".anterior").exists()
+
+
+def test_si_la_copia_falla_vuelve_la_version_anterior(tmp_path, monkeypatch):
+    import shutil
+
+    from papa_field import instalar
+
+    nueva, destino = tmp_path / "nueva", tmp_path / "Papa Field"
+    _version(nueva, "0.9.3")
+    _version(destino, "0.9.2")
+
+    def fallar(*_args, **_kwargs):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(shutil, "copy2", fallar)
+    import pytest
+
+    with pytest.raises(OSError):
+        instalar.copiar(nueva, destino)
+    assert (destino / "python" / "version.txt").read_text(encoding="utf-8") == "0.9.2"
+    assert (destino / "web_commit.txt").read_text(encoding="utf-8") == "0.9.2"
+    assert not (destino / ".anterior").exists()

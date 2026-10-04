@@ -1,13 +1,13 @@
-﻿# Construye Papa Field y su instalador (Inno Setup), y lo instala para el usuario actual.
+﻿# Construye Papa Field y su paquete para el portal (.zip), y lo instala para el usuario actual.
 # No pide administrador. Queda en Configuración → Aplicaciones → Aplicaciones instaladas, desde donde
 # se desinstala. Los proyectos quedan en %LOCALAPPDATA%\Papa Field (projects, incoming, reports).
 #
 #   .\instalador\construir.ps1                 # construye e instala
-#   .\instalador\construir.ps1 -SoloConstruir  # deja PapaField-<versión>-windows-setup.exe en %LOCALAPPDATA%\Papa Field\paquete
+#   .\instalador\construir.ps1 -SoloConstruir  # deja PapaField-<versión>-windows.zip en %LOCALAPPDATA%\Papa Field\paquete
 #   .\instalador\construir.ps1 -SoloConstruir -Publicar  # además lo copia al portal (P:\portal\versiones)
 #
-# El setup.exe es lo que publica el portal: se baja para instalar por primera vez y
-# "Buscar actualización" lo corre en silencio en cada desktop.
+# El .zip es lo que publica el portal: se baja para instalar por primera vez (descomprimir y abrir
+# "Instalar Papa Field.cmd") y "Buscar actualización" lo instala solo en cada desktop.
 param([switch]$SoloConstruir, [switch]$Publicar, [string]$Versiones = "P:\portal\versiones")
 $ErrorActionPreference = "Stop"
 
@@ -104,35 +104,42 @@ $verificar = & (Join-Path $python "python.exe") -c "import sys, site, papa_field
 Write-Host "Python de la app: $verificar"
 if ($LASTEXITCODE -ne 0) { throw "El Python de la app no encuentra el código." }
 
-# Instalador para el portal y para instalar acá: setup.exe de Inno Setup con la carpeta del programa.
+# Paquete para el portal: PapaField-<versión>-windows.zip con la carpeta "Papa Field" e
+# "Instalar Papa Field.cmd". Sin instalador .exe: el Control inteligente de aplicaciones bloqueó
+# también el setup.exe de Inno Setup. Instala, actualiza y desinstala papa_field.instalar, con el
+# Python firmado de la carpeta.
 $version = ([regex]::Match((Get-Content (Join-Path $raiz "src\papa_field\__init__.py") -Raw), '__version__ = "([^"]+)"')).Groups[1].Value
 if (-not $version) { throw "No se encontró la versión en src\papa_field\__init__.py" }
-$iscc = @(
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw "Falta Inno Setup 6. Instalalo con: winget install --id JRSoftware.InnoSetup --scope user" }
-Write-Host "Armando el instalador $version"
-& $iscc /Q "/DVersion=$version" "/DOrigen=$compilado" "/DSalida=$paquete" (Join-Path $raiz "instalador\papa-field.iss")
-if ($LASTEXITCODE -ne 0) { throw "No se pudo armar el instalador (código $LASTEXITCODE)." }
-$setup = Join-Path $paquete "PapaField-$version-windows-setup.exe"
-Write-Host "Instalador: $setup"
+$dist = Join-Path $paquete "dist"
+$cmd = @(
+    "@echo off",
+    "rem Instala Papa Field para este usuario, sin administrador, con el Python oficial (firmado) de la carpeta.",
+    "echo Instalando Papa Field...",
+    "`"%~dp0Papa Field\python\python.exe`" -m papa_field.instalar",
+    "if errorlevel 1 pause"
+)
+Set-Content -Path (Join-Path $dist "Instalar Papa Field.cmd") -Value $cmd -Encoding ascii
+$zip = Join-Path $paquete "PapaField-$version-windows.zip"
+Remove-Item $zip -ErrorAction SilentlyContinue
+Write-Host "Armando el paquete $version"
+& (Join-Path $env:SystemRoot "System32/tar.exe") -a -c -f $zip -C $dist "Papa Field" "Instalar Papa Field.cmd"
+if ($LASTEXITCODE -ne 0) { throw "No se pudo armar el paquete (tar $LASTEXITCODE)." }
+Write-Host "Paquete: $zip ($([int]((Get-Item $zip).Length / 1MB)) MB)"
 if ($Publicar) {
     if (-not (Test-Path $Versiones)) { throw "No se encuentra la carpeta de versiones del portal: $Versiones" }
-    Copy-Item $setup $Versiones -Force
+    Copy-Item $zip $Versiones -Force
     Write-Host "Copiado a $Versiones. Falta publicarlo en https://papafield.jugauna.com/admin/versiones ($version)."
 }
 
 if ($SoloConstruir) {
-    Write-Host "Listo (sin instalar): $setup"
+    Write-Host "Listo (sin instalar): $zip"
     exit 0
 }
 
-# Instalar acá con el mismo instalador: queda en Aplicaciones instaladas, con acceso directo.
+# Instalar acá igual que en una PC de campo: queda en Aplicaciones instaladas, con accesos directos.
 Write-Host "Instalando"
-$proceso = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=escritorio", "/NOABRIR" -PassThru -Wait
-if ($proceso.ExitCode -ne 0) { throw "El instalador terminó con código $($proceso.ExitCode)." }
+& (Join-Path $compilado "python\python.exe") -m papa_field.instalar --sin-abrir
+if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar (código $LASTEXITCODE)." }
 # Autoprueba de la app instalada: si Windows bloqueara algo, se ve acá y no en las PC de campo.
 Write-Host "Autoprueba"
 $informe = Join-Path $env:LOCALAPPDATA "Papa Field\autoprueba.txt"

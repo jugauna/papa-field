@@ -276,6 +276,9 @@ def instalar(archivo: Path) -> None:
     if sys.platform == "darwin":
         _instalar_mac(archivo)
         return
+    if archivo.suffix.lower() == ".zip":
+        _instalar_zip(archivo)
+        return
     if archivo.suffix.lower() != ".exe":
         raise ErrorPortal(f"El paquete no es un instalador: {archivo.name}")
     marca = uuid.uuid4().hex
@@ -299,6 +302,32 @@ def instalar(archivo: Path) -> None:
         _lanzar_con_programador(comando)
         if not _arranco(log, marca):
             raise ErrorPortal(f"No se pudo empezar la instalación. Cerrá Papa Field y abrí el instalador: {archivo}")
+
+
+def _instalar_zip(archivo: Path) -> None:
+    """Windows desde la 0.9.3, sin instalador .exe (el Control inteligente de aplicaciones lo
+    bloqueaba): se descomprime la versión nueva y su propio pythonw.exe, firmado, espera a que
+    se cierre esta app, reemplaza la carpeta instalada y la abre (papa_field.instalar)."""
+    import shutil
+    import zipfile
+
+    carpeta = carpeta_descargas() / "nueva"
+    shutil.rmtree(carpeta, ignore_errors=True)
+    try:
+        with zipfile.ZipFile(archivo) as paquete:
+            paquete.extractall(carpeta)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ErrorPortal(f"No se pudo abrir el paquete: {exc}") from exc
+    pythonw = carpeta / "Papa Field" / "python" / "pythonw.exe"
+    if not pythonw.is_file():
+        raise ErrorPortal(f"El paquete no trae la app: {archivo.name}")
+    marca = uuid.uuid4().hex
+    log = carpeta_datos() / "actualizacion.log"
+    comando = [str(pythonw), "-m", "papa_field.instalar", "--esperar", str(os.getpid()), "--marca", marca]
+    if not (_lanzar_fuera_del_job(comando) and _arranco(log, marca)):
+        _lanzar_con_programador(comando)
+        if not _arranco(log, marca):
+            raise ErrorPortal(f"No se pudo empezar la instalación. La versión quedó en {carpeta}")
 
 
 def _lanzar_fuera_del_job(comando: list[str]) -> bool:
