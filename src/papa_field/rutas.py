@@ -23,6 +23,19 @@ def carpeta_datos() -> Path:
     return base
 
 
+def raiz_instalada() -> Path | None:
+    """La carpeta de la app instalada en Windows: el Python oficial (firmado) en python\\, el código
+    en src\\ y web\\backend\\, y web_commit.txt. None en la copia de desarrollo y en la app de Mac.
+
+    Windows se instala así y no como .exe de PyInstaller: el Control inteligente de aplicaciones
+    bloquea cada .exe nuevo sin firma, y pythonw.exe viene firmado por la Python Software Foundation."""
+    raiz = Path(__file__).resolve().parents[2]
+    python = raiz / "python"
+    if (raiz / "web_commit.txt").is_file() and python.is_dir() and Path(sys.prefix).resolve() == python.resolve():
+        return raiz
+    return None
+
+
 def abrir(ruta: Path) -> None:
     """Abre una carpeta o un archivo con el programa del sistema (Explorador, Finder)."""
     if sys.platform == "win32":

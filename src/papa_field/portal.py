@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 
 import papa_field
-from papa_field.rutas import carpeta_datos
+from papa_field.rutas import carpeta_datos, raiz_instalada
 
 PORTAL_URL = "https://papafield.jugauna.com"
 ARCHIVO = "instalacion.json"
@@ -189,13 +189,11 @@ def bajar(ultima: dict, avance=None) -> Path:
 
 
 def puede_instalar() -> bool:
-    """Solo la app instalada (.exe o Papa Field.app) se reemplaza sola. La copia de desarrollo
-    se actualiza con git."""
-    if not getattr(sys, "frozen", False):
-        return False
+    """Solo la app instalada (Windows con su Python, o Papa Field.app) se reemplaza sola. La copia
+    de desarrollo se actualiza con git."""
     if sys.platform == "darwin":
-        return _app_mac() is not None
-    return sys.platform == "win32"
+        return getattr(sys, "frozen", False) and _app_mac() is not None
+    return sys.platform == "win32" and (raiz_instalada() is not None or getattr(sys, "frozen", False))
 
 
 def _app_mac() -> Path | None:
@@ -255,9 +253,12 @@ function Anotar($texto) {{ Add-Content -Path $log -Value "$(Get-Date -Format s) 
 Anotar "Arrancó {marca}"
 Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue
 Anotar "Instalando {setup}"
-$proceso = Start-Process -FilePath "{setup}" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/LOG=`"{log_setup}`"" -PassThru -Wait
+$proceso = Start-Process -FilePath "{setup}" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/LOG=`"{log_setup}`"" -PassThru
+# Solo el instalador: con -Wait también esperaría a la app que el instalador abre al terminar.
+$proceso.WaitForExit()
 Anotar "Instalador terminó con código $($proceso.ExitCode)"
-Start-Process -FilePath "{exe}"
+# El instalador abre la versión nueva al terminar. Si falló, se vuelve a abrir la que estaba.
+if ($proceso.ExitCode -ne 0) {{ Start-Process -FilePath "{exe}" {argumentos} }}
 schtasks /Delete /TN "{tarea}" /F 2>$null | Out-Null
 """
 
@@ -288,6 +289,7 @@ def instalar(archivo: Path) -> None:
             pid=os.getpid(),
             setup=archivo,
             exe=Path(sys.executable).resolve(),
+            argumentos="" if getattr(sys, "frozen", False) else '-ArgumentList "-m", "papa_field"',
             tarea=TAREA,
         ),
         encoding="utf-8-sig",
@@ -360,6 +362,7 @@ def _limpiar_rutas(texto: str) -> str:
     for ruta, nombre in (
         (getattr(sys, "_MEIPASS", ""), "<app>"),
         (str(Path(sys.executable).resolve().parent) if getattr(sys, "frozen", False) else "", "<app>"),
+        (str(raiz_instalada() or ""), "<app>"),
         (str(Path(papa_field.__file__).resolve().parents[2]), "<repo>"),
         (str(Path.home()), "~"),
     ):

@@ -838,9 +838,13 @@ def _bytes(valor: int) -> str:
 
 
 def _origen_web() -> str:
-    """El commit de la web que usa la desktop: el submódulo web/ (o el que quedó grabado en el .exe)."""
-    if getattr(sys, "frozen", False):
-        ruta = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "web_commit.txt"
+    """El commit de la web que usa la desktop: el submódulo web/ (o el que quedó grabado al armar)."""
+    from papa_field.rutas import raiz_instalada
+
+    instalada = raiz_instalada()
+    if getattr(sys, "frozen", False) or instalada:
+        carpeta = instalada or Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        ruta = carpeta / "web_commit.txt"
         try:
             return ruta.read_text(encoding="utf-8").strip()[:7]
         except OSError:

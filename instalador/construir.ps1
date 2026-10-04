@@ -57,52 +57,52 @@ Write-Host "Icono"
 & $pyvenv (Join-Path $raiz "instalador\icono.py")
 
 if (-not $SoloConstruir) {
+    # La app instalada corre con el pythonw.exe de su carpeta (también Surco): se cierra.
+    Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($destino, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Get-Process -Name "Papa Field" -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Milliseconds 400
 }
 
-Write-Host "Empaquetando"
+# Sin .exe propio: el Control inteligente de aplicaciones de Windows bloquea cada .exe nuevo sin
+# firma (le pasó a la 0.9.0 armada con PyInstaller). La app es el Python oficial, firmado por la
+# Python Software Foundation, con las mismas librerías del .venv y el código, en la misma forma
+# que el repo: python\, src\papa_field, web\backend. El acceso directo abre pythonw.exe -m papa_field.
+Write-Host "Armando la carpeta de la app"
 $backend = Join-Path $web "backend"
-& $pyvenv -m PyInstaller `
-    --noconfirm `
-    --clean `
-    --windowed `
-    --name "Papa Field" `
-    --icon (Join-Path $raiz "instalador\papa-field.ico") `
-    --manifest (Join-Path $raiz "instalador\app.manifest") `
-    --paths (Join-Path $raiz "src") `
-    --paths $backend `
-    --collect-submodules app `
-    --collect-submodules papa_field `
-    --collect-submodules alembic `
-    --collect-submodules uvicorn `
-    --collect-submodules titiler.core `
-    --collect-data titiler.core `
-    --collect-data rio_tiler `
-    --collect-all morecantile `
-    --collect-all rasterio `
-    --collect-all pyproj `
-    --collect-all fiona `
-    --collect-data rio_cogeo `
-    --collect-all pycolmap `
-    --hidden-import cv2 `
-    --hidden-import python_multipart `
-    --hidden-import multipart `
-    --add-data "$(Join-Path $backend 'app\migrations');app\migrations" `
-    --add-data "$archivoCommit;." `
-    --distpath (Join-Path $paquete "dist") `
-    --workpath (Join-Path $paquete "build") `
-    --specpath (Join-Path $paquete "build") `
-    (Join-Path $raiz "src\papa_field\__main__.py")
-if ($LASTEXITCODE -ne 0) {
-    throw "No se pudo empaquetar Papa Field (código $LASTEXITCODE)."
-}
-
 $compilado = Join-Path $paquete "dist\Papa Field"
-if (-not (Test-Path (Join-Path $compilado "Papa Field.exe"))) {
-    throw "No se generó Papa Field.exe"
+if (Test-Path $compilado) { Remove-Item -Recurse -Force $compilado }
+$base = ((Get-Content (Join-Path $venv "pyvenv.cfg")) | Where-Object { $_ -match "^home\s*=" }) -replace "^home\s*=\s*", ""
+if (-not (Test-Path (Join-Path $base "pythonw.exe"))) { throw "No se encontró el Python base del .venv: $base" }
+function Copiar([string]$Origen, [string]$Destino, [string[]]$SinCarpetas = @(), [string[]]$SinArchivos = @()) {
+    $argumentos = @($Origen, $Destino, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:1", "/W:1")
+    if ($SinCarpetas) { $argumentos += "/XD"; $argumentos += $SinCarpetas }
+    if ($SinArchivos) { $argumentos += "/XF"; $argumentos += $SinArchivos }
+    & robocopy @argumentos | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "No se pudo copiar $Origen (robocopy $LASTEXITCODE)" }
 }
+$python = Join-Path $compilado "python"
+Copiar $base $python -SinCarpetas @((Join-Path $base "Lib\site-packages"), (Join-Path $base "Lib\test"), (Join-Path $base "Lib\idlelib"), (Join-Path $base "Scripts"), (Join-Path $base "Doc"), (Join-Path $base "include"), (Join-Path $base "libs"), "__pycache__")
+# Las librerías del .venv, sin lo que solo sirve para armar y probar.
+$sinPaquetes = "pip", "setuptools", "_distutils_hack", "PyInstaller", "_pyinstaller_hooks_contrib", "pyinstaller*", "pytest*", "_pytest", "pluggy*", "iniconfig*", "ruff*"
+$sitio = Join-Path $venv "Lib\site-packages"
+$sinCarpetasSitio = foreach ($nombre in $sinPaquetes) { Get-ChildItem $sitio -Directory -Filter $nombre | ForEach-Object { $_.FullName } }
+Copiar $sitio (Join-Path $python "Lib\site-packages") -SinCarpetas $sinCarpetasSitio -SinArchivos @("distutils-precedence.pth", "*.exe")
+Copiar (Join-Path $raiz "src\papa_field") (Join-Path $compilado "src\papa_field") -SinCarpetas @("__pycache__")
+Copiar $backend (Join-Path $compilado "web\backend") -SinCarpetas @("__pycache__", (Join-Path $backend "tests"), ".pytest_cache") -SinArchivos @("*.db", ".env")
+New-Item -ItemType Directory -Force -Path (Join-Path $compilado "instalador") | Out-Null
+Copy-Item (Join-Path $raiz "instalador\papa-field.ico") (Join-Path $compilado "instalador\papa-field.ico") -Force
 Copy-Item (Join-Path $raiz "instalador\papa-field.ico") (Join-Path $compilado "papa-field.ico") -Force
+Copy-Item $archivoCommit (Join-Path $compilado "web_commit.txt") -Force
+# ._pth: el Python de la app ve solo sus carpetas y el código; nada del usuario (site-packages
+# personales, PYTHONPATH) se mezcla. "import site" procesa los .pth de las librerías.
+$pth = @("python311.zip", "DLLs", "Lib", "Lib\site-packages", "..\src", "..\web\backend", "import site")
+Set-Content -Path (Join-Path $python "python311._pth") -Value $pth -Encoding ascii
+& (Join-Path $python "python.exe") -m compileall -q -j 0 (Join-Path $compilado "src") (Join-Path $compilado "web\backend") | Out-Null
+$verificar = & (Join-Path $python "python.exe") -c "import sys, site, papa_field, app; print(papa_field.__version__, site.ENABLE_USER_SITE, len(sys.path))"
+Write-Host "Python de la app: $verificar"
+if ($LASTEXITCODE -ne 0) { throw "El Python de la app no encuentra el código." }
 
 # Instalador para el portal y para instalar acá: setup.exe de Inno Setup con la carpeta del programa.
 $version = ([regex]::Match((Get-Content (Join-Path $raiz "src\papa_field\__init__.py") -Raw), '__version__ = "([^"]+)"')).Groups[1].Value
@@ -131,6 +131,12 @@ if ($SoloConstruir) {
 
 # Instalar acá con el mismo instalador: queda en Aplicaciones instaladas, con acceso directo.
 Write-Host "Instalando"
-$proceso = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=escritorio" -PassThru -Wait
+$proceso = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=escritorio", "/NOABRIR" -PassThru -Wait
 if ($proceso.ExitCode -ne 0) { throw "El instalador terminó con código $($proceso.ExitCode)." }
-Write-Host "Listo: $(Join-Path $destino 'Papa Field.exe')"
+# Autoprueba de la app instalada: si Windows bloqueara algo, se ve acá y no en las PC de campo.
+Write-Host "Autoprueba"
+$informe = Join-Path $env:LOCALAPPDATA "Papa Field\autoprueba.txt"
+& (Join-Path $destino "python\python.exe") -m papa_field --autoprueba
+if (-not (Select-String -Path $informe -Pattern "Todo bien" -Quiet)) { Get-Content $informe; throw "La autoprueba de la app instalada falló." }
+Get-Content $informe -Tail 1
+Write-Host "Listo: $destino"
