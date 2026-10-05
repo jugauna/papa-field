@@ -2,7 +2,7 @@
 
 La web (`papa-analytics`) es la referencia. Papa Field es su versión de escritorio: el mismo backend, en una sola computadora y sin servidor.
 
-**Web en uso:** submódulo `web/` en `eac5f0b` (2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto, Surco como motor de la web y "Procesar vuelo" que sabe si atiende Surco).
+**Web en uso:** submódulo `web/` en `ea44580` (2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto, Surco como motor de la web, "Procesar vuelo" que sabe si atiende Surco y el ícono de Papa Field como favicon).
 
 ## Cómo está armada
 
