@@ -14,11 +14,12 @@ Va en un entorno aparte, para no tocar el de la app:
 
 ```
 %LOCALAPPDATA%\Python\pythoncore-3.11-64\python.exe -m venv .venv-motor
-.venv-motor\Scripts\python.exe -m pip install pycolmap==3.12.6 numpy rasterio opencv-python-headless pillow pyproj shapely
+.venv-motor\Scripts\python.exe -m pip install pycolmap==3.12.5 numpy rasterio opencv-python-headless pillow pyproj shapely
 ```
 
-`pycolmap` queda en 3.12.6 porque el Control inteligente de aplicaciones de Windows bloquea la DLL
-de las versiones más nuevas, que todavía no tienen reputación. La app también la fija en 3.12.6
+`pycolmap` queda en 3.12.5 porque el Control inteligente de aplicaciones de Windows bloquea la DLL
+de las versiones más nuevas, que todavía no tienen reputación (la de 3.12.6 desde el 5/10/2026).
+La app también la fija en 3.12.5
 (`requirements.txt`, `instalador/versiones.txt`): no hay firma de código propia, porque el
 certificado de Microsoft no se emite para Argentina.
 
