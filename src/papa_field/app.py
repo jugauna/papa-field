@@ -637,7 +637,7 @@ class Aplicacion:
             selectcolor=TARJETA,
         ).pack(anchor="w", padx=14, pady=(6, 0))
         etiqueta(ventana, f"Datos: {carpeta_datos()}", fg=TENUE, tam=8, wraplength=440).pack(fill="x", padx=18, pady=(12, 0))
-        etiqueta(ventana, f"Papa Field {papa_field.__version__} · web {_origen_web()}", fg=TENUE, tam=8).pack(fill="x", padx=18)
+        etiqueta(ventana, _texto_version(), fg=TENUE, tam=8).pack(fill="x", padx=18)
         botones = tk.Frame(ventana, bg=PANEL)
         botones.pack(anchor="e", padx=18, pady=14)
 
@@ -752,7 +752,7 @@ class Aplicacion:
             try:
                 resultado = funcion()
             except portal.ErrorPortal as exc:
-                self.en_ventana(lambda: falla(exc))
+                self.en_ventana(lambda e=exc: falla(e))
             except Exception as exc:  # noqa: BLE001 - es un bug: queda anotado para el portal
                 logging.exception("Falló la conexión con el portal")
                 self.en_ventana(lambda e=exc: falla(e))
@@ -943,6 +943,15 @@ def _bytes(valor: int) -> str:
     if valor >= 1_048_576:
         return f"{valor / 1_048_576:.0f} MB"
     return f"{max(0, round(valor / 1024))} KB"
+
+
+def _texto_version() -> str:
+    """"Papa Field 0.9.5 · web 1.0.0 (eac5f0b)": la versión de la web sale de web/backend/app/version.py."""
+    try:
+        from app.version import __version__ as web
+    except ImportError:  # web anterior a la 1.0.0, sin version.py
+        web = "sin versión"
+    return f"Papa Field {papa_field.__version__} · web {web} ({_origen_web()})"
 
 
 def _origen_web() -> str:

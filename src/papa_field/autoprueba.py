@@ -95,16 +95,15 @@ def main() -> int:
     # persona vuelve como estaba: antes cada instalación le dejaba el satelital apagado.
     satelital = configuracion.leer().get("mapa_satelital", True)
     try:
-        import papa_field
         from papa_field import backend, render
 
         temporal = Path(tempfile.mkdtemp(prefix="papa-field-autoprueba-"))
         backend.usar_carpeta(temporal)
         from papa_field import api
-        from papa_field.app import _origen_web
+        from papa_field.app import _texto_version
 
         configuracion.guardar(mapa_satelital=False)
-        lineas.append(f"Papa Field {papa_field.__version__} · web {_origen_web()}")
+        lineas.append(_texto_version())
         pasos = []
         inicio = time.time()
         project = api.crear_proyecto("Autoprueba")
