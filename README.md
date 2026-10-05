@@ -1,6 +1,6 @@
 # Papa Field
 
-Versión de escritorio de **Papa Analytics**. Mismo análisis de lotes de papa con ortomosaicos de dron: índices VARI, TGI, NDVI y NDRE, lote, zonas, lecturas, cultivo, muestreo, dosis e informe PDF. Corre en una sola computadora con Windows, sin servidor ni login.
+Versión de escritorio de **Papa Analytics**. Mismo análisis de lotes de papa con ortomosaicos de dron: índices VARI, TGI, NDVI y NDRE, lote, zonas, lecturas, cultivo, muestreo, dosis e informe PDF. Corre en una sola computadora con Windows o Mac, sin servidor ni login.
 
 El backend **es el de la web**: el repo `papa-analytics` está como submódulo en `web/`, y la desktop llama a su API en el mismo proceso. Ver [PARIDAD.md](PARIDAD.md).
 
@@ -62,7 +62,7 @@ Usa la copia diaria más nueva de la base (`P:\backups`), copiada otra vez con l
 
 ## Portal: descargas, actualizaciones y errores
 
-El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en server1: https://papafield.jugauna.com) reparte los instaladores, lleva la lista de instalaciones con su versión y junta los errores.
+El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en server1: https://papafield.jugauna.com) reparte los paquetes de instalación, lleva la lista de instalaciones con su versión y junta los errores.
 
 - En **Configuración → Actualizaciones** se ingresa una vez con el usuario del portal. Después, **Buscar actualización** baja el paquete nuevo, verifica su SHA-256, lo descomprime y el `pythonw.exe` de la versión nueva espera a que se cierre la app, reemplaza la carpeta (si algo falla, vuelve la anterior) y la abre (`papa_field.instalar`).
 - Al abrir, si hay internet, la app avisa en la barra si hay una versión nueva y manda los errores anotados.
@@ -83,11 +83,18 @@ Arma `PapaField-<versión>-windows.zip` en `%LOCALAPPDATA%\Papa Field\paquete` (
 
 ## Cosido con Surco
 
+### En la app
+
+Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viaja dentro del paquete de la app y no necesita WSL ni OpenDroneMap (ese camino se borró del código en la 0.9.0). Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`python -m papa_field --surco`; en Mac, `--surco` en la app) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Además del ortomosaico deja un modelo de superficie (DSM) a 1 m con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto. Mediciones y prototipo: `experimentos/motor`.
+
+El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap.
+
 ### Para la web (Papa Analytics)
 
 `python -m papa_field.nodo` (en la app: **Configuración → Cosido para la web**) es Surco con la API de NodeODM en el puerto 3001: la web (`NODEODM_URL` en server1) le manda las fotos por la red local y baja el `all.zip` como de NodeODM. Cose de a una tarea, las guarda en `<datos>/nodo` y borra las de más de 3 días. La opción deja un acceso directo en la carpeta Inicio de Windows para que arranque solo. Reemplaza al NodeODM en Docker: los dos no pueden usar el mismo puerto.
 
+## Pendiente
 
-Las fotos RGB se cosen con **Surco**, el motor propio (`src/papa_field/surco`): corre en esta computadora, viene dentro del instalador y no necesita WSL ni OpenDroneMap. Cada cámara arranca en su GPS (`.MRK` de DJI o EXIF) y con el rumbo medido con las fotos; un solo ajuste global con el GPS como restricción, el suelo como superficie suave y cada lugar con la foto más vertical. Corre en un proceso aparte (`--surco` en el `.exe`) que deja su avance en `projects/<id>/surco/estado.json`; se puede cancelar. La calibración de la lente de cada dron queda en `surco/calibraciones.json` dentro de la carpeta de datos. Además del ortomosaico deja un modelo de superficie (DSM) a 1 m con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto. Mediciones y prototipo: `experimentos/motor`.
-
-El multiespectral (DJI Mavic 3M: G, R, RE, NIR) también va con Surco (`surco/multiespectral.py`): agrupa las 4 bandas de cada disparo, corrige el viñeteo con un plano medido sobre el mismo vuelo, pasa a reflectancia con el sensor de sol (`Irradiance` del XMP), alinea las bandas entre sí (ECC sobre bordes, a la NIR) y ubica las cámaras con la NIR. Sale un GeoTIFF float32 de 4 bandas como el de la web. En 2 RUTA: 6 min, NDVI con r 0,89 contra OpenDroneMap.
+- **Firma de Apple** para la Mac: sin ella, la primera vez se abre desde Privacidad y seguridad. La app de Mac es solo para Apple Silicon y `test_ventana` no corre en la Mac de GitHub: la ventana en Mac se prueba a mano.
+- **Surco con más vuelos**: las mediciones (RGB 3,2 min y 0,2 m contra OpenDroneMap; multiespectral NDVI r 0,89) son de 2 RUTA. Falta probarlo con otros lotes, alturas y drones. El multiespectral está hecho para la Mavic 3M.
+- **Cosido de la web**: depende de una computadora con Papa Field prendida en la red de server1 (Configuración → Cosido para la web). Si está apagada, la web no cose.

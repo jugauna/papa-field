@@ -2,7 +2,7 @@
 
 La web (`papa-analytics`) es la referencia. Papa Field es su versión de escritorio: el mismo backend, en una sola computadora y sin servidor.
 
-**Web en uso:** submódulo `web/` en `79a8603` (2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto y Surco como motor de la web).
+**Web en uso:** submódulo `web/` en `eac5f0b` (2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto, Surco como motor de la web y "Procesar vuelo" que sabe si atiende Surco).
 
 ## Cómo está armada
 
@@ -47,12 +47,13 @@ elegir una zona tocándola en el mapa y mover o sumar sus vértices, como `MapCa
 
 Abiertos: ninguno.
 
-Corregidos en la web el 2026-10-04 (`5520017`, `057cd52`, `3bc70af`, `79a8603`):
+Corregidos en la web el 2026-10-04 (`5520017`, `057cd52`, `3bc70af`, `79a8603`, `eac5f0b`):
 1. **El muestreo llenaba la memoria con zonas salpicadas**: la grilla de candidatos de `spread_points` se calculaba con el área de la zona sobre su caja; pocos parches chicos en puntas de un lote grande pedían miles de millones de puntos. Ahora tiene tope (200 mil).
 2. **La ecualización dejaba casi todo transparente**: el colormap tenía 17 de los 256 valores (TiTiler lo usa como tabla exacta). Ahora van los 256, sobre el rango elegido.
 3. **`field_name` del proyecto** ahora sale con el lote guardado.
 4. **"Crear mosaico de prueba" pisaba el ortomosaico y el DSM reales sin confirmar** (así se perdió LOTE OTAMENDI en el servidor el 30/09): se quitó el botón y el endpoint, en la web y en la desktop.
 5. **Cosido de la web con Surco**: la web detecta el motor en `/info` (`odm_engine()`) y con Surco no achica las fotos.
+6. **"Procesar vuelo" no sabía de Surco**: con la Yoga apagada pedía `docker compose --profile odm up -d` y las calidades describían a NodeODM. Ahora `/api/odm/status` dice el motor, el aviso manda a Configuración → Cosido para la web y con Surco ofrece Rápido (con DSM) y Calidad. CU-09 y TC-09 al día, con test.
 
 Corregidos antes: el interruptor del satelital que no se aplicaba mientras bajaban teselas (`aa71995`, `4f0d3a2`; el mapa de la desktop no lo tenía), las zonas que no aparecían si cargaban antes que el mapa (`230b36b`) y la fecha y el clima tomados de otro vuelo (`42b987f`).
 
