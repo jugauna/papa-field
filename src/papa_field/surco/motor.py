@@ -376,6 +376,14 @@ def rumbos_medidos(db: pycolmap.Database, previas: dict, pares: list[tuple[int, 
     }
 
 
+def registrar_frame(rec: pycolmap.Reconstruction, frame_id: int) -> None:
+    """pycolmap 3.12.6 lo llama register_frame; la 3.12.5 hace lo mismo con register_image(frame_id).
+    Se usa la 3.12.5 porque el Control inteligente de aplicaciones de Windows bloquea varias DLL
+    de la 3.12.6 (FreeImage y WebP) en toda copia nueva desde el 5/10/2026."""
+    registrar = getattr(rec, "register_frame", None) or rec.register_image
+    registrar(frame_id)
+
+
 def armar_modelo(base: Path, fotos: Path, pares_txt: Path, reloj: Reloj):
     """Modelo con todas las cámaras ubicadas desde el arranque: posición del GPS y rumbo medido
     (afinado con el del gimbal cuando coincide). Devuelve también las poses de partida."""
@@ -411,7 +419,7 @@ def armar_modelo(base: Path, fotos: Path, pares_txt: Path, reloj: Reloj):
         rec.add_frame(frame)
         imagen.frame_id = frame.frame_id
         rec.add_image(imagen)
-        rec.register_frame(frame.frame_id)
+        registrar_frame(rec, frame.frame_id)
     db.close()
     reloj.etapa(f"cámaras ubicadas por GPS y rumbo medido ({rec.num_reg_images()} fotos; gimbal invertido en {invertidos})")
     return rec, poses

@@ -42,7 +42,7 @@ opencv-python-headless==4.11.0.86
 packaging==26.3
 pillow==11.1.0
 pluggy==1.6.0
-pycolmap==3.12.6
+pycolmap==3.12.5
 pydantic==2.13.5
 pydantic-settings==2.7.1
 pydantic_core==2.46.5
