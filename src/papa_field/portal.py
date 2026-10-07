@@ -1,7 +1,8 @@
 """Conexión con el portal de Papa Field (papa-portal): actualizaciones y aviso de errores.
 
-La app funciona sin internet. Solo se conecta para buscar una versión nueva y para mandar los
-errores inesperados que quedaron anotados (nada de proyectos ni datos de campo).
+La app funciona sin internet. Solo se conecta para buscar una versión nueva (y de paso traer la
+licencia) y para mandar los errores inesperados que quedaron anotados (nada de proyectos ni
+datos de campo).
 """
 
 from __future__ import annotations
@@ -135,12 +136,25 @@ def ingresar(usuario: str, password: str, commit_web: str = "") -> dict:
     resultado = respuesta.json()
     datos.update(token=resultado["token"], usuario=resultado["usuario"], nombre=resultado.get("nombre", ""))
     _guardar(datos)
+    _licencia(resultado)
     return datos
 
 
+def _licencia(resultado: dict) -> None:
+    """El portal manda la licencia firmada del usuario (o null) al ingresar y en cada búsqueda.
+    Un portal viejo no manda el campo: se deja la que haya."""
+    if "licencia" in resultado:
+        from papa_field import licencia
+
+        licencia.guardar_licencia(resultado["licencia"])
+
+
 def buscar_actualizacion(commit_web: str = "") -> dict:
-    """{'hay_nueva', 'ultima': {...} | None}. Además deja en el portal la versión de este equipo."""
-    return _pedir("POST", "/api/v1/estado", json=datos_equipo(commit_web)).json()
+    """{'hay_nueva', 'ultima': {...} | None}. Además deja en el portal la versión de este equipo
+    y trae la licencia."""
+    resultado = _pedir("POST", "/api/v1/estado", json=datos_equipo(commit_web)).json()
+    _licencia(resultado)
+    return resultado
 
 
 # --- descarga e instalación ----------------------------------------------------------------

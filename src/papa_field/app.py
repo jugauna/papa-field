@@ -13,7 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import papa_field
-from papa_field import api, backend, configuracion, cosido, portal
+from papa_field import api, backend, configuracion, cosido, licencia, portal
 from papa_field.rutas import carpeta_datos, ruta_icono
 from papa_field.widgets import (
     tam_letra,
@@ -142,6 +142,10 @@ class Aplicacion:
         derecha = tk.Frame(barra, bg="#0a0a0b")
         derecha.grid(row=0, column=2, sticky="e", padx=14)
         etiqueta(derecha, "", fg=TENUE, bg="#0a0a0b", tam=8, textvariable=self.estado).pack(side="left", padx=10)
+        self._licencia = tk.Label(derecha, text="", bg="#0a0a0b", cursor="hand2", font=(FUENTE, tam_letra(9)))
+        self._licencia.pack(side="left", padx=(0, 14))
+        self._licencia.bind("<Button-1>", lambda _e: self.dialogo_configuracion())
+        self.mostrar_licencia()
         ajustes = tk.Label(derecha, text="Configuración", bg="#0a0a0b", fg=SUAVE, cursor="hand2", font=(FUENTE, tam_letra(9)))
         ajustes.pack(side="left")
         ajustes.bind("<Button-1>", lambda _e: self.dialogo_configuracion())
@@ -149,6 +153,12 @@ class Aplicacion:
         self.cuerpo.grid(row=1, column=0, sticky="nsew")
         self.cuerpo.grid_rowconfigure(0, weight=1)
         self.cuerpo.grid_columnconfigure(0, weight=1)
+
+    def mostrar_licencia(self) -> None:
+        """Días de prueba que quedan, o solo lectura, en la barra (licencia.py)."""
+        estado = licencia.estado()
+        color = PELIGRO if estado.solo_lectura else AVISO if estado.dias is not None and estado.dias <= 7 else SUAVE
+        self._licencia.configure(text=estado.texto(), fg=color)
 
     def _limpiar(self, vista: str) -> None:
         for clave, lbl in self._nav.items():
@@ -623,6 +633,7 @@ class Aplicacion:
             selectcolor=TARJETA,
         ).pack(anchor="w", padx=14, pady=(8, 0))
         nota(ventana, "El clima del vuelo lo busca el backend de la web en Open-Meteo, como en el servidor.", ancho=440)
+        self._seccion_licencia(ventana)
         self._seccion_portal(ventana)
         para_web = self._seccion_nodo(ventana)
         errores = tk.BooleanVar(value=bool(self.config.get("enviar_errores", True)))
@@ -659,6 +670,21 @@ class Aplicacion:
         boton(botones, "Cancelar", ventana.destroy).pack(side="right")
         boton(botones, "Guardar", guardar, fondo=BLANCO, frente="#111111").pack(side="right", padx=(0, 8))
         centrar(ventana)
+
+    def _seccion_licencia(self, ventana) -> None:
+        estado = licencia.estado()
+        etiqueta(ventana, "LICENCIA", fg=TENUE, tam=8).pack(fill="x", padx=18, pady=(14, 2))
+        color = PELIGRO if estado.solo_lectura else TEXTO
+        self._detalle_licencia = etiqueta(ventana, estado.detalle(), fg=color, tam=8, wraplength=440, justify="left")
+        self._detalle_licencia.pack(fill="x", padx=18)
+
+    def _licencia_cambio(self) -> None:
+        """Después de ingresar o buscar actualización: el portal pudo mandar la licencia."""
+        self.mostrar_licencia()
+        detalle = getattr(self, "_detalle_licencia", None)
+        if detalle is not None and detalle.winfo_exists():
+            estado = licencia.estado()
+            detalle.configure(text=estado.detalle(), fg=PELIGRO if estado.solo_lectura else TEXTO)
 
     # --- cosido para la web (Surco con la API de NodeODM) ---------------------------------------
 
@@ -777,6 +803,7 @@ class Aplicacion:
             return portal.buscar_actualizacion(commit)
 
         def listo(resultado):
+            self.mostrar_licencia()
             if resultado.get("hay_nueva"):
                 self.estado.set(f"Hay una versión nueva: {resultado['ultima']['version']} · Configuración")
 
@@ -824,7 +851,7 @@ class Aplicacion:
                     dibujar("Ingresando…")
                     self._en_hilo(
                         lambda: portal.ingresar(texto_usuario, texto_clave, _origen_web()),
-                        lambda _d: dibujar("Listo. Ya podés buscar actualizaciones.", VERDE),
+                        lambda _d: (dibujar("Listo. Ya podés buscar actualizaciones.", VERDE), self._licencia_cambio()),
                         lambda exc: dibujar(f"No se pudo ingresar: {exc}", PELIGRO),
                     )
 
@@ -839,6 +866,7 @@ class Aplicacion:
                 cambiar.bind("<Button-1>", lambda _e: (portal.olvidar(), dibujar()))
 
                 def mostrar(resultado: dict) -> None:
+                    self._licencia_cambio()
                     if resultado.get("hay_nueva"):
                         nueva = resultado["ultima"]
                         dibujar(f"Hay una versión nueva: {nueva['version']} ({_bytes(nueva['tamano'])}).", AVISO, nueva)

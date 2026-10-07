@@ -98,6 +98,7 @@ def _actualizar(job_id: str, **cambios) -> None:
 
 def empezar(project_id: str, vuelo: str, preset: str, sensor: str) -> dict:
     """Lanza Surco con las fotos del vuelo. El trabajo queda en odm_jobs."""
+    api._editor()
     backend.iniciar()
     actual = estado(project_id)
     if actual.get("status") == "running" and "exit_code" not in actual:

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from papa_field import backend
+from papa_field import backend, licencia
 
 backend.preparar()
 
@@ -40,6 +40,16 @@ USUARIO = SimpleNamespace(id="desktop", username="desktop", role="admin", active
 
 class ErrorUsuario(ValueError):
     """Mensaje para mostrar tal cual."""
+
+
+def _editor():
+    """USUARIO para lo que crea, edita o calcula. Con la prueba vencida la app queda en solo
+    lectura (licencia.py): se puede mirar y exportar, que sigue usando USUARIO."""
+    try:
+        licencia.exigir_escritura()
+    except licencia.SoloLectura as exc:
+        raise ErrorUsuario(str(exc)) from None
+    return USUARIO
 
 
 def _llamar(funcion, *args, sesion: bool = True, **kwargs):
@@ -72,7 +82,7 @@ def proyectos():
 
 def crear_proyecto(nombre: str, notas: str = ""):
     """POST /projects"""
-    return _llamar(api_projects.create_project, ProjectCreate(name=nombre, notes=notas), _=USUARIO)
+    return _llamar(api_projects.create_project, ProjectCreate(name=nombre, notes=notas), _=_editor())
 
 
 def proyecto(project_id: str):
@@ -82,19 +92,19 @@ def proyecto(project_id: str):
 
 def actualizar_proyecto(project_id: str, **campos):
     """PATCH /projects/{id}. Solo se mandan los campos pasados, como el frontend (model_fields_set)."""
-    return _llamar(api_projects.update_project, project_id, ProjectUpdate(**campos), _=USUARIO)
+    return _llamar(api_projects.update_project, project_id, ProjectUpdate(**campos), _=_editor())
 
 
 def borrar_proyecto(project_id: str) -> None:
     """DELETE /projects/{id}"""
-    _llamar(api_projects.delete_project, project_id, _=USUARIO)
+    _llamar(api_projects.delete_project, project_id, _=_editor())
 
 
 def importar_raster(project_id: str, ruta: Path, kind: str):
     """POST /projects/{id}/rasters"""
     archivo = _archivo(ruta)
     try:
-        return _llamar(api_projects.upload_raster, project_id, kind=kind, file=archivo, titiler=None, _=USUARIO)
+        return _llamar(api_projects.upload_raster, project_id, kind=kind, file=archivo, titiler=None, _=_editor())
     finally:
         archivo.file.close()
 
@@ -120,7 +130,7 @@ def mosaico_de_prueba(project_id: str):
 
 def generar_indices(project_id: str, kinds: list[str]):
     """POST /projects/{id}/indices (tarea)"""
-    return _llamar(api_projects.generate_indices, project_id, IndexRequest(indices=kinds), _=USUARIO)
+    return _llamar(api_projects.generate_indices, project_id, IndexRequest(indices=kinds), _=_editor())
 
 
 def tarea(project_id: str, task_id: str):
@@ -170,46 +180,46 @@ def exportar_zonas(project_id: str) -> dict:
 
 def crear_zona(project_id: str, **campos):
     """POST /projects/{id}/zones"""
-    return _llamar(api_zones.create_zone, project_id, ZoneCreate(**campos), _=USUARIO)
+    return _llamar(api_zones.create_zone, project_id, ZoneCreate(**campos), _=_editor())
 
 
 def importar_lote(project_id: str, ruta: Path):
     """POST /projects/{id}/zones/import"""
     archivo = _archivo(ruta)
     try:
-        return _llamar(api_zones.import_boundary, project_id, file=archivo, _=USUARIO)
+        return _llamar(api_zones.import_boundary, project_id, file=archivo, _=_editor())
     finally:
         archivo.file.close()
 
 
 def zonas_de_indice(project_id: str, kind: str):
     """POST /projects/{id}/zones/auto-vari?kind= (tarea)"""
-    return _llamar(api_zones.generate_vari_zones, project_id, kind=kind, _=USUARIO)
+    return _llamar(api_zones.generate_vari_zones, project_id, kind=kind, _=_editor())
 
 
 def detectar_lote(project_id: str, kind: str):
     """POST /projects/{id}/zones/auto-boundary?kind= (tarea)"""
-    return _llamar(api_zones.generate_boundary, project_id, kind=kind, _=USUARIO)
+    return _llamar(api_zones.generate_boundary, project_id, kind=kind, _=_editor())
 
 
 def lectura(project_id: str, recipe: str):
     """POST /projects/{id}/zones/readings/{recipe} (tarea)"""
-    return _llamar(api_zones.generate_reading, project_id, recipe, _=USUARIO)
+    return _llamar(api_zones.generate_reading, project_id, recipe, _=_editor())
 
 
 def usar_como_lote(project_id: str, zone_id: str):
     """POST /projects/{id}/zones/{zone_id}/as-boundary"""
-    return _llamar(api_zones.set_as_boundary, project_id, zone_id, _=USUARIO)
+    return _llamar(api_zones.set_as_boundary, project_id, zone_id, _=_editor())
 
 
 def actualizar_zona(project_id: str, zone_id: str, **campos):
     """PATCH /projects/{id}/zones/{zone_id}"""
-    return _llamar(api_zones.update_zone, project_id, zone_id, ZoneUpdate(**campos), _=USUARIO)
+    return _llamar(api_zones.update_zone, project_id, zone_id, ZoneUpdate(**campos), _=_editor())
 
 
 def borrar_zona(project_id: str, zone_id: str) -> None:
     """DELETE /projects/{id}/zones/{zone_id}"""
-    _llamar(api_zones.delete_zone, project_id, zone_id, _=USUARIO)
+    _llamar(api_zones.delete_zone, project_id, zone_id, _=_editor())
 
 
 def estadisticas_zona(project_id: str, zone_id: str, kind: str):
@@ -227,17 +237,17 @@ def cultivo(project_id: str):
 
 def medir_canopia(project_id: str):
     """POST /projects/{id}/canopy"""
-    return _llamar(api_cultivo.measure_canopy, project_id, _=USUARIO)
+    return _llamar(api_cultivo.measure_canopy, project_id, _=_editor())
 
 
 def actualizar_curva(project_id: str):
     """POST /projects/{id}/series (tarea)"""
-    return _llamar(api_cultivo.update_series, project_id, _=USUARIO)
+    return _llamar(api_cultivo.update_series, project_id, _=_editor())
 
 
 def comparar_vuelos(project_id: str, other_id: str, kind: str):
     """POST /projects/{id}/compare (tarea)"""
-    return _llamar(api_cultivo.compare_flights, project_id, other_id=other_id, kind=kind, _=USUARIO)
+    return _llamar(api_cultivo.compare_flights, project_id, other_id=other_id, kind=kind, _=_editor())
 
 
 def dosis_zip(project_id: str) -> bytes:
@@ -316,12 +326,12 @@ def vuelos():
 
 def crear_vuelo(nombre: str):
     """POST /deposito/vuelos"""
-    return _llamar(api_deposito.add_flight, DepositoCreate(name=nombre), _=USUARIO, sesion=False)
+    return _llamar(api_deposito.add_flight, DepositoCreate(name=nombre), _=_editor(), sesion=False)
 
 
 def borrar_vuelo(nombre: str):
     """DELETE /deposito/vuelos/{name}"""
-    return _llamar(api_deposito.remove_flight, nombre, _=USUARIO, sesion=False)
+    return _llamar(api_deposito.remove_flight, nombre, _=_editor(), sesion=False)
 
 
 def archivos_vuelo(nombre: str) -> dict:
@@ -333,7 +343,7 @@ def subir_archivo(nombre: str, ruta: Path, sobrescribir: bool = False):
     """POST /deposito/vuelos/{name}/archivos"""
     archivo = _archivo(ruta)
     try:
-        return _llamar(api_deposito.upload_file, nombre, file=archivo, overwrite=sobrescribir, _=USUARIO, sesion=False)
+        return _llamar(api_deposito.upload_file, nombre, file=archivo, overwrite=sobrescribir, _=_editor(), sesion=False)
     finally:
         archivo.file.close()
 

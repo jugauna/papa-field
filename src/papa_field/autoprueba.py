@@ -99,7 +99,9 @@ def main() -> int:
 
         temporal = Path(tempfile.mkdtemp(prefix="papa-field-autoprueba-"))
         backend.usar_carpeta(temporal)
-        from papa_field import api
+        from papa_field import api, licencia
+
+        licencia.sin_control()
         from papa_field.app import _texto_version
 
         configuracion.guardar(mapa_satelital=False)

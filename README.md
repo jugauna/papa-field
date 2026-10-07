@@ -69,6 +69,14 @@ El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en ser
 - Los errores inesperados (todo lo que queda en el registro con su traza, incluidos los cálculos de la web) se guardan en `errores-pendientes.jsonl` y se mandan cuando hay conexión, sin rutas del equipo ni datos de proyectos. Se puede apagar en Configuración.
 - `PAPA_FIELD_PORTAL` cambia la dirección del portal (para probar contra uno local).
 
+## Licencia
+
+Papa Field tiene **30 días de prueba desde la instalación**; después queda en **solo lectura**: se abren los proyectos y se exporta (zonas, VRA, muestreo, informe PDF), pero no se crea, edita, calcula ni cose, ni en la app ni con Surco para la web (`papa_field/licencia.py`, que se aplica en `api._editor()`, `cosido.empezar` y `/task/new/init` de `nodo.py`). La barra muestra los días que quedan y Configuración el detalle.
+
+- La licencia es del usuario del portal (**Administración → Usuarios**, con o sin vencimiento). El portal la firma con Ed25519 y la manda al ingresar y en cada búsqueda de actualización; la app la verifica con la clave pública, sin internet, en Python puro (`ed25519.py`: `cryptography` trae una DLL y el Control inteligente de aplicaciones bloquea las que no tienen reputación). Si el portal deja de mandarla, la instalación vuelve a la prueba.
+- El inicio de la prueba queda en `licencia.json` (la carpeta de datos no se borra al desinstalar) y en el registro (`HKCU\Software\Papa Field`); vale la fecha más vieja, y la fecha que se usa nunca retrocede, así que atrasar el reloj no alarga la prueba.
+- Es un freno para el uso normal, no una protección fuerte: el código va a la vista en la instalación. La autoprueba no la controla (trabaja en una carpeta temporal).
+
 ## Instalar
 
 ```

@@ -29,7 +29,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from papa_field import surco
+from papa_field import licencia, surco
 from papa_field.rutas import carpeta_datos
 
 PUERTO = 3001
@@ -310,6 +310,10 @@ def crear_app(tareas: Tareas):
 
     @app.post("/task/new/init")
     def init(name: str = Form(""), options: str = Form("[]")):
+        try:
+            licencia.exigir_escritura()
+        except licencia.SoloLectura as exc:
+            return JSONResponse({"error": str(exc)})
         try:
             opciones = json.loads(options or "[]")
         except ValueError:
