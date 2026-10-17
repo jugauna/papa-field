@@ -58,18 +58,22 @@ class Reloj:
 # --- posiciones ----------------------------------------------------------------------------
 
 
-def leer_mrk(carpeta: Path) -> dict[int, tuple[float, float, float]]:
-    """Número de foto → (lat, lon, altura elipsoidal) del .MRK de DJI."""
-    posiciones: dict[int, tuple[float, float, float]] = {}
-    for mrk in carpeta.rglob("*.MRK"):
+def leer_mrk(carpeta: Path) -> dict[int, list[tuple[float, float, float | None]]]:
+    """Número de foto → (lat, lon, altura elipsoidal) de los .MRK de DJI. Una lista por número:
+    con varios vuelos en la misma carpeta (un .MRK por batería) los números se repiten, y cuál
+    es de cada foto lo decide leer_posiciones con el GPS de la foto."""
+    posiciones: dict[int, list[tuple[float, float, float | None]]] = {}
+    for mrk in sorted(carpeta.rglob("*.MRK")):
         for linea in mrk.read_text(encoding="latin-1").splitlines():
-            campos = linea.split("\t")
+            campos = linea.split("	")
             lat = re.search(r"(-?[\d.]+),Lat", linea)
             lon = re.search(r"(-?[\d.]+),Lon", linea)
             alt = re.search(r"(-?[\d.]+),Ellh", linea)
             if campos and campos[0].strip().isdigit() and lat and lon:
                 # Sin altura elipsoidal (algunos .MRK no la traen) se completa con la del EXIF.
-                posiciones[int(campos[0])] = (float(lat.group(1)), float(lon.group(1)), float(alt.group(1)) if alt else None)
+                posiciones.setdefault(int(campos[0]), []).append(
+                    (float(lat.group(1)), float(lon.group(1)), float(alt.group(1)) if alt else None)
+                )
     return posiciones
 
 
@@ -868,36 +872,68 @@ def ortomosaico(rec, fotos: Path, suelo, geo, origen, epsg: int, res: float, sal
         reloj.etapa("pirámides")
 
 
-def leer_posiciones(carpeta: Path, nombres: list[str]) -> dict[str, tuple[float, float, float]]:
-    """Foto → (lat, lon, altura): del .MRK de DJI si está (más preciso, con la altura elipsoidal),
-    si no, del GPS que trae cada foto en el EXIF."""
+def gps_exif(ruta: Path) -> tuple[float, float, float] | None:
     from PIL import Image
 
+    try:
+        with Image.open(ruta) as foto:
+            gps = foto.getexif().get_ifd(0x8825)
+    except OSError:
+        return None
+    if not gps or 2 not in gps or 4 not in gps:
+        return None
+
+    def grados(valor, ref):
+        numero = float(valor[0]) + float(valor[1]) / 60 + float(valor[2]) / 3600
+        return -numero if ref in ("S", "W") else numero
+
+    altura = float(gps.get(6, 0.0)) * (-1 if gps.get(5) == 1 else 1)
+    return grados(gps[2], gps.get(1, "N")), grados(gps[4], gps.get(3, "E")), altura
+
+
+def _mas_cercana(candidatas: list, gps: tuple[float, float, float]):
+    """La entrada del .MRK que corresponde a la foto: la más cercana a su GPS (a menos de 50 m;
+    el GPS de la foto y el del .MRK difieren en pocos metros)."""
+    coseno = math.cos(math.radians(gps[0]))
+
+    def metros(c):
+        return math.hypot((c[0] - gps[0]) * 111320, (c[1] - gps[1]) * 111320 * coseno)
+
+    mejor = min(candidatas, key=metros)
+    return mejor if metros(mejor) < 50 else None
+
+
+def leer_posiciones(carpeta: Path, nombres: list[str]) -> dict[str, tuple[float, float, float]]:
+    """Foto → (lat, lon, altura): del .MRK de DJI si está (más preciso, con la altura elipsoidal),
+    si no, del GPS que trae cada foto en el EXIF.
+
+    El .MRK numera las fotos de cada vuelo desde 0001: con varios vuelos juntos (una carpeta por
+    batería, o todo suelto en el Depósito) el número no alcanza y se elige la entrada más cercana
+    al GPS de la foto. Antes se usaba la del último .MRK leído y en CAMPO 2027 (tres baterías)
+    958 de 1690 fotos quedaban con la posición de otra, a hasta 1,2 km: el mosaico salía roto."""
     mrk = leer_mrk(carpeta)
     posiciones: dict[str, tuple[float, float, float]] = {}
     for nombre in nombres:
         m = NUMERO_RE.search(nombre)
-        del_mrk = mrk.get(int(m.group(1))) if m else None
+        candidatas = mrk.get(int(m.group(1)), []) if m else []
+        exif = None
+        if len(candidatas) == 1:
+            del_mrk = candidatas[0]
+        elif candidatas:
+            exif = gps_exif(carpeta / nombre)
+            del_mrk = _mas_cercana(candidatas, exif) if exif else None
+        else:
+            del_mrk = None
         if del_mrk and del_mrk[2] is not None:
             posiciones[nombre] = del_mrk
             continue
-        try:
-            with Image.open(carpeta / nombre) as foto:
-                gps = foto.getexif().get_ifd(0x8825)
-        except OSError:
+        exif = exif or gps_exif(carpeta / nombre)
+        if exif is None:
             continue
-        if not gps or 2 not in gps or 4 not in gps:
-            continue
-
-        def grados(valor, ref):
-            numero = float(valor[0]) + float(valor[1]) / 60 + float(valor[2]) / 3600
-            return -numero if ref in ("S", "W") else numero
-
-        altura = float(gps.get(6, 0.0)) * (-1 if gps.get(5) == 1 else 1)
         if del_mrk:  # .MRK sin altura: posición del .MRK, altura del EXIF
-            posiciones[nombre] = (del_mrk[0], del_mrk[1], altura)
+            posiciones[nombre] = (del_mrk[0], del_mrk[1], exif[2])
         else:
-            posiciones[nombre] = (grados(gps[2], gps.get(1, "N")), grados(gps[4], gps.get(3, "E")), altura)
+            posiciones[nombre] = exif
     return posiciones
 
 

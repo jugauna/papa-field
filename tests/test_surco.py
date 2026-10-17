@@ -31,6 +31,35 @@ def test_posiciones_del_mrk_y_del_exif(fixtures, tmp_path):
     assert abs(del_exif[nombres[0]][0] - lat) < 1e-3 and abs(del_exif[nombres[0]][1] - lon) < 1e-3
 
 
+def test_varias_baterias_con_la_misma_numeracion(tmp_path, monkeypatch):
+    """Tres vuelos de CAMPO 2027 en una carpeta: cada .MRK numera desde 0001 y el último leído
+    pisaba a los otros (fotos a 1,2 km de su lugar). Ahora decide el GPS de la foto, con los
+    vuelos en subcarpetas o sueltos en la misma carpeta (como quedan en el Depósito)."""
+    vuelos = {"bateria1": (-37.7870, -57.6450), "bateria2": (-37.7820, -57.6400)}
+    exif = {}
+    for plano in (False, True):
+        carpeta = tmp_path / ("plano" if plano else "anidado")
+        nombres = []
+        for vuelo, (lat, lon) in vuelos.items():
+            destino = carpeta if plano else carpeta / vuelo
+            destino.mkdir(parents=True, exist_ok=True)
+            lineas = []
+            for numero in (1, 2):
+                nombre = f"DJI_{vuelo}_{numero:04d}_D.JPG"
+                (destino / nombre).write_bytes(b"")
+                relativo = str((destino / nombre).relative_to(carpeta))
+                nombres.append(relativo)
+                exif[relativo] = (lat + numero * 1e-4, lon, 40.0)
+                lineas.append(f"{numero}\t2026-09-18\t{lat + numero * 1e-4 + 1e-6:.7f},Lat\t{lon:.7f},Lon\t{60 + numero}.0,Ellh\r\n")
+            (destino / f"{vuelo}_Timestamp.MRK").write_text("".join(lineas), encoding="latin-1")
+        monkeypatch.setattr(motor, "gps_exif", lambda ruta, c=carpeta: exif.get(str(ruta.relative_to(c))))
+        posiciones = motor.leer_posiciones(carpeta, nombres)
+        for nombre in nombres:
+            lat, lon, alt = posiciones[nombre]
+            assert abs(lat - exif[nombre][0]) < 1e-5 and lon == exif[nombre][1], nombre
+            assert alt in (61.0, 62.0)  # la altura elipsoidal del .MRK, no la del EXIF
+
+
 def test_orientacion_de_la_camara():
     # Mirando para abajo con rumbo norte: la derecha de la foto es el este y lo de arriba, el norte.
     R = motor.rotacion_camara(0.0, -90.0)
