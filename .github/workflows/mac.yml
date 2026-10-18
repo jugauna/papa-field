@@ -41,7 +41,8 @@ jobs:
         with:
           name: papa-field-macos
           path: paquete-mac/PapaField-*-macos.zip
-          retention-days: 30
+          # Una vez publicado en el portal no hace falta: con 30 días se llenaba la cuota de la cuenta.
+          retention-days: 3
 
       - name: Pruebas
         if: always()
