@@ -56,7 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ZIP=$(ls paquete-mac/PapaField-*-macos.zip)
-          VER=$(basename "$ZIP" | sed -E 's/PapaField-(.*)-macos.zip//')
+          VER=$(basename "$ZIP" | sed -E 's/PapaField-(.*)-macos.zip/\1/')
           gh release delete "mac-$VER" --yes --cleanup-tag 2>/dev/null || true
           gh release create "mac-$VER" "$ZIP" --draft --target "$GITHUB_SHA" --title "Mac $VER (borrador)" --notes "Armado de Actions para publicar en el portal."
 
