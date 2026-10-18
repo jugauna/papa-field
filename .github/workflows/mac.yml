@@ -9,6 +9,8 @@ on:
 jobs:
   mac:
     runs-on: macos-14
+    permissions:
+      contents: write  # el release borrador de abajo
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -37,12 +39,26 @@ jobs:
           grep -q "Todo bien" "$HOME/Library/Application Support/Papa Field/autoprueba.txt"
 
       - uses: actions/upload-artifact@v4
+        id: artefacto
+        continue-on-error: true
         if: always()
         with:
           name: papa-field-macos
           path: paquete-mac/PapaField-*-macos.zip
           # Una vez publicado en el portal no hace falta: con 30 días se llenaba la cuota de la cuenta.
           retention-days: 3
+
+      # Si la cuota de artefactos de la cuenta está llena (pasó el 18/10/2026 con el repo vacío), el zip
+      # queda en un release borrador privado: gh release download mac-<versión>.
+      - name: Zip en un release borrador (si falló el artefacto)
+        if: steps.artefacto.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP=$(ls paquete-mac/PapaField-*-macos.zip)
+          VER=$(basename "$ZIP" | sed -E 's/PapaField-(.*)-macos.zip//')
+          gh release delete "mac-$VER" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "mac-$VER" "$ZIP" --draft --target "$GITHUB_SHA" --title "Mac $VER (borrador)" --notes "Armado de Actions para publicar en el portal."
 
       - name: Pruebas
         if: always()
