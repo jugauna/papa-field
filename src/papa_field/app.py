@@ -11,7 +11,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 
 import papa_field
 from papa_field import api, backend, configuracion, cosido, licencia, portal, proyectos_io
@@ -491,6 +491,7 @@ class Aplicacion:
         lista.marco.pack(fill="both", expand=True, padx=6, pady=6)
         if not vuelos:
             etiqueta(lista.interior, "Todavía no hay vuelos en el Depósito.").pack(anchor="w", padx=6, pady=8)
+        self._deposito = {"cuerpo": cuerpo, "vuelos": vuelos, "filas": {}, "detalle": None}
         for vuelo in vuelos:
             self._fila_vuelo(lista.interior, vuelo)
         elegido = next((v for v in vuelos if v["name"] == self.vuelo_elegido), None)
@@ -541,14 +542,31 @@ class Aplicacion:
         sub.pack(fill="x", padx=10, pady=(0, 6))
         for widget in (fila, titulo, sub):
             widget.bind("<Button-1>", lambda _e, n=vuelo["name"]: self._elegir_vuelo(n))
+        self._deposito["filas"][vuelo["name"]] = (fila, titulo, sub)
 
     def _elegir_vuelo(self, nombre: str) -> None:
+        """Cambiar de carpeta toca solo el resaltado y el panel de archivos. Antes rehacía toda la
+        pantalla (resumen de todas las carpetas y ~1.200 widgets): ~2 s por clic con 11.000 fotos."""
         self.vuelo_elegido = nombre
-        self.ver_deposito()
+        deposito = getattr(self, "_deposito", None)
+        if not deposito or not deposito["cuerpo"].winfo_exists() or nombre not in deposito["filas"]:
+            self.ver_deposito()
+            return
+        for clave, (fila, titulo, sub) in deposito["filas"].items():
+            activo = clave == nombre
+            fondo, borde = ("#1e3324", "#10b981") if activo else (PANEL, PANEL)
+            for widget in (fila, titulo, sub):
+                widget.configure(bg=fondo)
+            fila.configure(highlightbackground=borde)
+        if deposito["detalle"] is not None:
+            deposito["detalle"].destroy()
+        self._detalle_vuelo(deposito["cuerpo"], next((v for v in deposito["vuelos"] if v["name"] == nombre), None))
 
     def _detalle_vuelo(self, padre: tk.Misc, vuelo: dict | None) -> None:
         marco = tk.Frame(padre, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
         marco.grid(row=0, column=1, sticky="nsew")
+        if getattr(self, "_deposito", None):
+            self._deposito["detalle"] = marco
         cabeza = tk.Frame(marco, bg=PANEL)
         cabeza.pack(fill="x", padx=14, pady=(10, 8))
         etiqueta(cabeza, "ARCHIVOS", fg=TENUE, tam=8, anchor="w").pack(fill="x")
@@ -586,15 +604,22 @@ class Aplicacion:
         if not archivos:
             nota(marco, "Esta carpeta no tiene archivos.").pack_configure(padx=14, pady=8)
             return
-        lista = Desplazable(marco, bg=TARJETA)
-        lista.marco.pack(fill="both", expand=True, padx=14, pady=(8, 14))
-        for archivo in archivos[:400]:
-            linea = tk.Frame(lista.interior, bg=TARJETA)
-            linea.pack(fill="x", padx=8, pady=1)
-            etiqueta(linea, archivo["name"], fg="#e4e4e7", bg=TARJETA, tam=8).pack(side="left")
-            etiqueta(linea, _bytes(archivo["bytes"]), fg=TENUE, bg=TARJETA, tam=8).pack(side="right")
-        if len(archivos) > 400:
-            nota(lista.interior, f"y {len(archivos) - 400} más", bg=TARJETA)
+        # Un solo widget de texto con todos los archivos: 8.400 filas de etiquetas tardaban ~1 s en armarse.
+        caja = tk.Frame(marco, bg=TARJETA)
+        caja.pack(fill="both", expand=True, padx=14, pady=(8, 14))
+        caja.grid_rowconfigure(0, weight=1)
+        caja.grid_columnconfigure(0, weight=1)
+        lista = tk.Text(
+            caja, bg=TARJETA, fg="#e4e4e7", font=(FUENTE, tam_letra(8)), wrap="none", relief="flat", bd=0,
+            highlightthickness=0, padx=10, pady=6, spacing1=2, spacing3=2, cursor="arrow",
+        )
+        barra = ttk.Scrollbar(caja, orient="vertical", command=lista.yview)
+        lista.configure(yscrollcommand=barra.set)
+        lista.grid(row=0, column=0, sticky="nsew")
+        barra.grid(row=0, column=1, sticky="ns")
+        lista.insert("1.0", "\n".join(f"{archivo['name']}\t{_bytes(archivo['bytes'])}" for archivo in archivos))
+        lista.bind("<Configure>", lambda _e: lista.configure(tabs=(max(240, lista.winfo_width() - 30), "right")))
+        lista.configure(state="disabled")
 
     def _agregar_fotos(self, vuelo: str, progreso: tk.Label) -> None:
         carpeta = filedialog.askdirectory(parent=self.root, title="Carpeta con las fotos del vuelo")

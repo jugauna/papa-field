@@ -312,3 +312,51 @@ def test_el_deposito_muestra_lo_que_ocupa_y_lo_que_queda(root, lote_con_vari, fi
     todo = " ".join(textos(root))
     assert "El Depósito ocupa" in todo and "en 1 carpetas" in todo and "libres en este disco" in todo
     assert "Todavía no se procesó" in todo
+
+
+def test_cambiar_de_carpeta_en_el_deposito_no_rehace_la_pantalla(root, lote_con_vari, fixtures, tmp_path):
+    """Con 11.000 fotos cada clic tardaba ~2 s porque rehacía todo. Ahora cambia el resaltado y el
+    panel de archivos, y la lista de una carpeta grande es un solo widget con todos los archivos."""
+    foto = fixtures / "vuelo" / "DJI_20260918110250_0001_D.JPG"
+    api.crear_vuelo("2026-09-18-grande")
+    for numero in range(450):  # más de las 400 filas que antes se mostraban
+        copia = tmp_path / f"DJI_20260918{numero:06d}_{numero:04d}_D.JPG"
+        api.subir_archivo("2026-09-18-grande", _enlace(foto, copia))
+    api.crear_vuelo("2026-09-19-otra")
+    api.subir_archivo("2026-09-19-otra", foto)
+
+    app = _abrir(root, lote_con_vari)
+    app.ver_deposito()
+    root.update()
+    filas_antes = dict(app._deposito["filas"])
+    app._elegir_vuelo("2026-09-18-grande")
+    root.update()
+
+    def textos(w, clase):
+        for h in w.winfo_children():
+            if isinstance(h, clase):
+                yield h
+            yield from textos(h, clase)
+
+    (lista,) = [t for t in textos(app._deposito["detalle"], tk.Text)]
+    assert int(lista.index("end-1c").split(".")[0]) == 450  # todas, sin el corte en 400
+    assert lista.get("1.0", "1.end").endswith("KB") or "\t" in lista.get("1.0", "1.end")
+    app._elegir_vuelo("2026-09-19-otra")
+    root.update()
+    assert app._deposito["filas"] == filas_antes  # las filas de la izquierda son las mismas, no se recrearon
+    (lista,) = [t for t in textos(app._deposito["detalle"], tk.Text)]
+    assert "DJI_20260918110250_0001_D.JPG" in lista.get("1.0", "end") and app.vuelo_elegido == "2026-09-19-otra"
+    resaltada = [n for n, (fila, _t, _s) in app._deposito["filas"].items() if str(fila.cget("highlightbackground")) == "#10b981"]
+    assert resaltada == ["2026-09-19-otra"]
+
+
+def _enlace(origen, destino):
+    import os
+    import shutil
+
+    if not destino.exists():
+        try:
+            os.link(origen, destino)
+        except OSError:
+            shutil.copyfile(origen, destino)
+    return destino

@@ -49,6 +49,8 @@ pymanager install 3.11
 
 **Procesar un vuelo con red de seguridad:** antes de coser, el diálogo revisa el vuelo (`revision.py`): menos de 3 fotos, fotos sin GPS ni `.MRK` (no deja procesar), disparos multiespectrales sin las 4 bandas, varias baterías juntas, el lugar que va a ocupar el cosido y el tiempo estimado con lo que tardaron los cosidos anteriores en esa computadora (`historial-cosidos.json`; sin historial, una referencia). Al terminar, **Info → Calidad del cosido** muestra cuántas fotos se ubicaron, la escala y las alertas, por sensor (`calidad_rgb.json` y `calidad_ms.json` en la carpeta del proyecto).
 
+**Depósito rápido:** cambiar de carpeta solo cambia el resaltado y el panel de archivos (no rehace la pantalla), la lista es un único widget de texto con todos los archivos, y el resumen de cada carpeta sale de `os.scandir` en la web (`deposito.scan_files`). Con 11.000 fotos en 4 carpetas, entrar bajó de ~2 s a 0,2 s y elegir una carpeta de ~2 s a 0,05–0,1 s.
+
 **Depósito y espacio:** muestra lo que ocupa y lo que queda libre, y marca las carpetas que ya se procesaron (y se pueden borrar sin perder nada del proyecto). Las fotos que ya están en el mismo disco del Depósito se **enlazan** en vez de copiarse (`api._enlazar`): no ocupan lugar de más ni tardan; si el disco es otro (la tarjeta del dron, un disco de red), se copian como siempre.
 
 **Modelo de superficie:** `motor.quitar_picos` descarta las celdas con una altura imposible respecto de su entorno (más de 40 m por encima o 12 m por debajo de la mediana de bloques de 15 m) antes de rellenar. Un árbol de cortina o un silo es relieve y se queda.

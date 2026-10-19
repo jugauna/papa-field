@@ -2,7 +2,7 @@
 
 La web (`papa-analytics`) es la referencia. Papa Field es su versión de escritorio: el mismo backend, en una sola computadora y sin servidor.
 
-**Web en uso:** submódulo `web/` en `f46741f`, versión **1.0.2** (2026-10-17: COG con BigTIFF para ortomosaicos de más de 4 GB; 2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto, Surco como motor de la web, "Procesar vuelo" que sabe si atiende Surco el ícono de Papa Field como favicon y la versión a la vista). Configuración muestra `Papa Field <versión> · web <versión> (<commit>)`.
+**Web en uso:** submódulo `web/` en `fed8707`, versión **1.0.3** (2026-10-19: el resumen de cada carpeta del Depósito en un solo recorrido, 25 veces más rápido; 2026-10-17: COG con BigTIFF para ortomosaicos de más de 4 GB; 2026-10-04: muestreo con tope de memoria, ecualización con 256 colores, sin mosaico de prueba, nombre del lote en el proyecto, Surco como motor de la web, "Procesar vuelo" que sabe si atiende Surco el ícono de Papa Field como favicon y la versión a la vista). Configuración muestra `Papa Field <versión> · web <versión> (<commit>)`.
 
 ## Cómo está armada
 
