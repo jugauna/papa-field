@@ -514,6 +514,7 @@ class Espacio:
         boton(acciones, "Generar índice", self.dialogo_indice, fondo=AZUL, frente=BLANCO).pack(fill="x", pady=2)
         boton(acciones, "Importar ortomosaico", lambda: self.importar("orthomosaic")).pack(fill="x", pady=2)
         boton(acciones, "Importar DSM", lambda: self.importar("dsm")).pack(fill="x", pady=2)
+        boton(acciones, "Exportar ortomosaico", self.dialogo_exportar).pack(fill="x", pady=2)
         boton(acciones, "Ajustar al ortomosaico", self.ajustar_mapa).pack(fill="x", pady=2)
 
     # --- herramientas y dibujo -------------------------------------------------------------
@@ -1268,6 +1269,52 @@ class Espacio:
             lambda _r: self.recargar(despues=lambda: self.set_visible(kind, True)),
             "Error al importar",
         )
+
+    def dialogo_exportar(self) -> None:
+        """Guarda el GeoTIFF de una capa (ortomosaico, multiespectral, DSM o un índice) para abrirlo en
+        QGIS u otro programa. Se copia el archivo del proyecto, tal cual."""
+        capas = [layer for layer in self.project.layers if layer.kind in LABELS]
+        if not capas:
+            self.app.error.set("Todavía no hay capas para exportar: procesá un vuelo o importá un ortomosaico.")
+            return
+        orden = ("orthomosaic", "multispectral", "dsm", "ndvi", "ndre", "vari", "tgi", "difference")
+        capas.sort(key=lambda layer: orden.index(layer.kind))
+        ventana = dialogo(self.root, "Exportar ortomosaico", 440)
+        etiqueta(ventana, "Qué capa guardar", fg=TEXTO, negrita=True).pack(fill="x", padx=18, pady=(14, 2))
+        elegida = ttk.Combobox(ventana, values=[LABELS[layer.kind] for layer in capas], state="readonly")
+        elegida.current(0)
+        elegida.pack(fill="x", padx=18)
+        nota(
+            ventana,
+            "Se guarda como GeoTIFF con su georreferencia, tal como está en el proyecto. Un campo grande puede "
+            "pasar los 4 GB: elegí un disco con lugar.",
+            ancho=400,
+        )
+        botones = tk.Frame(ventana, bg=PANEL)
+        botones.pack(anchor="e", padx=18, pady=14)
+
+        def guardar():
+            kind = capas[elegida.current()].kind
+            destino = filedialog.asksaveasfilename(
+                parent=ventana,
+                title="Exportar ortomosaico",
+                defaultextension=".tif",
+                initialfile=download_name(self.project.name, "tif", f"_{kind}"),
+                filetypes=[("GeoTIFF", "*.tif")],
+            )
+            if not destino:
+                return
+            ventana.destroy()
+            self._tarea(
+                "Guardando el ortomosaico (puede tardar unos minutos)…",
+                lambda: api.exportar_capa(self.project.id, kind, Path(destino)),
+                lambda ruta: self.app.estado.set(f"Guardado: {ruta}"),
+                "No se pudo exportar",
+            )
+
+        boton(botones, "Cerrar", ventana.destroy).pack(side="right")
+        boton(botones, "Guardar…", guardar, fondo=BLANCO, frente="#111111").pack(side="right", padx=(0, 8))
+        centrar(ventana)
 
     def generar_zonas(self) -> None:
         kind = self.active_kind

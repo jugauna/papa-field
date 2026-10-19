@@ -174,3 +174,32 @@ def test_otra_carpeta_es_otra_base(tmp_path):
     assert api.proyectos() == []
     fc = api.exportar_zonas(api.crear_proyecto("B").id)
     assert json.dumps(fc) and fc["type"] == "FeatureCollection"
+
+
+def test_exportar_el_ortomosaico_como_geotiff(lote_con_vari, tmp_path):
+    """Exportar ortomosaico: copia el GeoTIFF de la capa, igual que está en el proyecto."""
+    import rasterio
+
+    destino = api.exportar_capa(lote_con_vari, "orthomosaic", tmp_path / "salida.tif")
+    assert destino.is_file() and not (tmp_path / "salida.tif.parte").exists()
+    with rasterio.open(destino) as raster:
+        assert raster.crs and raster.count >= 3 and raster.width > 0
+    api.exportar_capa(lote_con_vari, "vari", tmp_path / "vari.tif")
+    with pytest.raises(api.ErrorUsuario, match="no tiene archivo"):
+        api.exportar_capa(lote_con_vari, "ndvi", tmp_path / "ndvi.tif")
+    with pytest.raises(api.ErrorUsuario, match="desconocida"):
+        api.exportar_capa(lote_con_vari, "otra", tmp_path / "x.tif")
+    with pytest.raises(api.ErrorUsuario, match="No se"):
+        api.exportar_capa(lote_con_vari, "orthomosaic", tmp_path / "no_existe" / "x.tif")
+
+
+def test_exportar_sigue_andando_con_la_prueba_vencida(lote_con_vari, tmp_path):
+    from datetime import date, timedelta
+
+    from papa_field import licencia
+
+    datos = licencia._leer()
+    datos["desde"] = (date.today() - timedelta(days=40)).isoformat()
+    licencia._guardar(datos)
+    assert licencia.estado().solo_lectura
+    assert api.exportar_capa(lote_con_vari, "orthomosaic", tmp_path / "salida.tif").is_file()

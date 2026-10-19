@@ -43,6 +43,8 @@ pymanager install 3.11
 .venv\Scripts\pythonw.exe iniciar.pyw
 ```
 
+**Exportar el ortomosaico:** en el panel de capas, **Exportar ortomosaico** guarda el GeoTIFF de la capa elegida (ortomosaico, multiespectral, DSM o un índice) con su georreferencia, para abrirlo en QGIS u otro programa (`api.exportar_capa`: copia el archivo del proyecto). Un campo grande pasa los 4 GB. Sigue andando con la prueba vencida.
+
 ## Traer proyectos de la web
 
 ```
@@ -71,7 +73,7 @@ El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en ser
 
 ## Licencia
 
-Papa Field tiene **30 días de prueba desde la instalación**; después queda en **solo lectura**: se abren los proyectos y se exporta (zonas, VRA, muestreo, informe PDF), pero no se crea, edita, calcula ni cose, ni en la app ni con Surco para la web (`papa_field/licencia.py`, que se aplica en `api._editor()`, `cosido.empezar` y `/task/new/init` de `nodo.py`). La barra muestra los días que quedan y Configuración el detalle.
+Papa Field tiene **30 días de prueba desde la instalación**; después queda en **solo lectura**: se abren los proyectos y se exporta (zonas, VRA, muestreo, informe PDF, ortomosaico), pero no se crea, edita, calcula ni cose, ni en la app ni con Surco para la web (`papa_field/licencia.py`, que se aplica en `api._editor()`, `cosido.empezar` y `/task/new/init` de `nodo.py`). La barra muestra los días que quedan y Configuración el detalle.
 
 - La licencia es del usuario del portal (**Administración → Usuarios**, con o sin vencimiento). El portal la firma con Ed25519 y la manda al ingresar y en cada búsqueda de actualización; la app la verifica con la clave pública, sin internet, en Python puro (`ed25519.py`: `cryptography` trae una DLL y el Control inteligente de aplicaciones bloquea las que no tienen reputación). Si el portal deja de mandarla, la instalación vuelve a la prueba.
 - El inicio de la prueba queda en `licencia.json` (la carpeta de datos no se borra al desinstalar) y en el registro (`HKCU\Software\Papa Field`); vale la fecha más vieja, y la fecha que se usa nunca retrocede, así que atrasar el reloj no alarga la prueba.

@@ -8,6 +8,7 @@ persona llegan como ErrorUsuario, venga de un HTTPException o de un UserError.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -126,6 +127,37 @@ def mosaico_de_prueba(project_id: str):
     finally:
         db.close()
     return proyecto(project_id)
+
+
+def exportar_capa(project_id: str, kind: str, destino: Path) -> Path:
+    """Copia el GeoTIFF (COG) de una capa del proyecto adonde eligió la persona. No toca el proyecto:
+    sigue andando con la prueba vencida (solo lectura). Un ortomosaico grande pasa los 4 GB."""
+    from app.core.config import settings
+    from app.services.cog import project_dir
+    from app.services.layers import KIND_FILES
+
+    if kind not in KIND_FILES:
+        raise ErrorUsuario("Capa desconocida")
+    origen = project_dir(settings.data_dir, project_id) / KIND_FILES[kind]
+    if not origen.is_file():
+        raise ErrorUsuario("Esa capa no tiene archivo en esta computadora")
+    destino = Path(destino)
+    try:
+        libre = shutil.disk_usage(destino.parent).free
+    except OSError as exc:
+        raise ErrorUsuario(f"No se puede guardar en esa carpeta: {exc}") from exc
+    if libre < origen.stat().st_size * 1.05:
+        raise ErrorUsuario(
+            f"No hay lugar: la capa pesa {origen.stat().st_size / 1e9:.1f} GB y quedan {libre / 1e9:.1f} GB libres en ese disco"
+        )
+    temporal = destino.with_name(destino.name + ".parte")
+    try:
+        shutil.copyfile(origen, temporal)
+        temporal.replace(destino)
+    except OSError as exc:
+        temporal.unlink(missing_ok=True)
+        raise ErrorUsuario(f"No se pudo guardar: {exc}") from exc
+    return destino
 
 
 def generar_indices(project_id: str, kinds: list[str]):

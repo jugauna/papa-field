@@ -204,3 +204,27 @@ def test_elegir_zona_en_el_mapa_y_mover_y_sumar_vertices(root, lote_con_vari):
     clic(3, 3)
     assert espacio.seleccion is None
     assert espacio.app.error.get() == ""
+
+
+def test_exportar_ortomosaico_desde_la_ventana(root, lote_con_vari, tmp_path, monkeypatch):
+    """El botón abre el diálogo con las capas del proyecto y guarda el GeoTIFF elegido."""
+    from tkinter import filedialog, ttk
+
+    app = _abrir(root, lote_con_vari)
+    destino = tmp_path / "ortomosaico.tif"
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **_k: str(destino))
+    app.espacio.dialogo_exportar()
+    root.update()
+    ventana = next(h for h in root.winfo_children() if isinstance(h, tk.Toplevel))
+
+    def buscar(w):
+        for h in w.winfo_children():
+            yield h
+            yield from buscar(h)
+
+    combo = next(w for w in buscar(ventana) if isinstance(w, ttk.Combobox))
+    assert combo.cget("values")[0] == "Ortomosaico"
+    guardar = next(w for w in buscar(ventana) if isinstance(w, tk.Button) and w.cget("text") == "Guardar…")
+    guardar.invoke()
+    _esperar(root, lambda: destino.is_file() and not app.ocupado.get())
+    assert "Guardado" in app.estado.get()
