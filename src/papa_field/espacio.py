@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import threading
 import tkinter as tk
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from papa_field import api, cosido, render, surco
+from papa_field import api, cosido, proyectos_io, render, revision, surco
 from papa_field.rutas import abrir
 from papa_field.visor import CapaVista, Visor
 
@@ -977,6 +978,7 @@ class Espacio:
         fila(padre, "Creado", _fecha_ar(p.created_at))
         fila(padre, "Capas", str(len(p.layers)))
         fila(padre, "Superficie", f"{_hectareas_lote(self.zonas):.3f} ha")
+        self._calidad_del_cosido(padre)
         for layer in p.layers:
             caja = tk.Frame(padre, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
             caja.pack(fill="x", padx=12, pady=4)
@@ -991,6 +993,31 @@ class Espacio:
                 fila(caja, "Desvío", f"{self.histogram['std']:.3f}")
             tk.Frame(caja, bg=PANEL, height=4).pack()
         boton(padre, "Abrir carpeta del proyecto", self.abrir_carpeta).pack(fill="x", padx=12, pady=(10, 2))
+
+    def _calidad_del_cosido(self, padre: tk.Frame) -> None:
+        """Cómo salió el cosido de cada sensor: sin tener que mirar el mosaico para saber si se rompió."""
+        calidades = cosido.leer_calidad(self.project.id)
+        if not calidades:
+            return
+        titulo_seccion(padre, "Calidad del cosido")
+        for calidad in calidades:
+            caja = tk.Frame(padre, bg=PANEL, highlightthickness=1, highlightbackground=BORDE)
+            caja.pack(fill="x", padx=12, pady=4)
+            sensor = "Multiespectral" if calidad["sensor"] == "ms" else "RGB"
+            alertas = calidad.get("alertas") or []
+            etiqueta(caja, f"{sensor} · {'Revisalo' if alertas else 'Sin alertas'}", fg=AVISO if alertas else "#86efac").pack(fill="x", padx=6, pady=(4, 0))
+            fila(caja, "Fotos ubicadas", f"{calidad['ubicadas']} de {calidad['fotos']}")
+            if calidad.get("devueltas_al_gps") is not None:
+                fila(caja, "Volvieron al GPS", str(calidad["devueltas_al_gps"]))
+            if calidad.get("escala") is not None:
+                fila(caja, "Escala", f"{calidad['escala']:.3f}")
+            if calidad.get("resolucion_cm"):
+                fila(caja, "Resolución", f"{calidad['resolucion_cm']} cm/px")
+            if calidad.get("segundos"):
+                fila(caja, "Duración", _reloj(calidad["segundos"]))
+            for aviso in alertas:
+                etiqueta(caja, aviso, fg=AVISO, tam=8, wraplength=300, justify="left").pack(fill="x", padx=6, pady=(2, 0))
+            tk.Frame(caja, bg=PANEL, height=4).pack()
 
     def _tab_cultivo(self, padre: tk.Frame) -> None:
         datos = self.cultivo or {}
@@ -1280,20 +1307,24 @@ class Espacio:
         orden = ("orthomosaic", "multispectral", "dsm", "ndvi", "ndre", "vari", "tgi", "difference")
         capas.sort(key=lambda layer: orden.index(layer.kind))
         ventana = dialogo(self.root, "Exportar ortomosaico", 440)
-        etiqueta(ventana, "Qué capa guardar", fg=TEXTO, negrita=True).pack(fill="x", padx=18, pady=(14, 2))
-        elegida = ttk.Combobox(ventana, values=[LABELS[layer.kind] for layer in capas], state="readonly")
+        etiqueta(ventana, "Qué guardar", fg=TEXTO, negrita=True).pack(fill="x", padx=18, pady=(14, 2))
+        proyecto_completo = "Proyecto completo (para pasarlo a otra computadora)"
+        elegida = ttk.Combobox(ventana, values=[LABELS[layer.kind] for layer in capas] + [proyecto_completo], state="readonly")
         elegida.current(0)
         elegida.pack(fill="x", padx=18)
         nota(
             ventana,
-            "Se guarda como GeoTIFF con su georreferencia, tal como está en el proyecto. Un campo grande puede "
-            "pasar los 4 GB: elegí un disco con lugar.",
+            "Una capa se guarda como GeoTIFF con su georreferencia, para QGIS u otro programa. El proyecto completo "
+            "lleva todas las capas y las zonas en un archivo .papafield que otra Papa Field puede abrir (Proyectos → "
+            "Importar proyecto); no lleva las fotos. Un campo grande pasa los 4 GB: elegí un disco con lugar.",
             ancho=400,
         )
         botones = tk.Frame(ventana, bg=PANEL)
         botones.pack(anchor="e", padx=18, pady=14)
 
         def guardar():
+            if elegida.current() == len(capas):
+                return guardar_proyecto()
             kind = capas[elegida.current()].kind
             destino = filedialog.asksaveasfilename(
                 parent=ventana,
@@ -1310,6 +1341,24 @@ class Espacio:
                 lambda: api.exportar_capa(self.project.id, kind, Path(destino)),
                 lambda ruta: self.app.estado.set(f"Guardado: {ruta}"),
                 "No se pudo exportar",
+            )
+
+        def guardar_proyecto():
+            destino = filedialog.asksaveasfilename(
+                parent=ventana,
+                title="Exportar proyecto",
+                defaultextension=proyectos_io.EXTENSION,
+                initialfile=download_name(self.project.name, proyectos_io.EXTENSION.lstrip(".")),
+                filetypes=[("Proyecto de Papa Field", "*" + proyectos_io.EXTENSION)],
+            )
+            if not destino:
+                return
+            ventana.destroy()
+            self._tarea(
+                "Guardando el proyecto (puede tardar unos minutos)…",
+                lambda: proyectos_io.exportar(self.project.id, Path(destino)),
+                lambda ruta: self.app.estado.set(f"Proyecto guardado: {ruta}"),
+                "No se pudo exportar el proyecto",
             )
 
         boton(botones, "Cerrar", ventana.destroy).pack(side="right")
@@ -1682,8 +1731,49 @@ class Espacio:
         preset.pack(fill="x", padx=18)
         pista = etiqueta(ventana, "", wraplength=480, tam=8)
         pista.pack(fill="x", padx=18, pady=(8, 0))
+        caja_avisos = tk.Frame(ventana, bg=PANEL)
+        caja_avisos.pack(fill="x", padx=18, pady=(4, 0))
 
         listos = {"rgb": None, "ms": None}  # None: todavía revisando; True/False cuando se sabe
+        revisando = {"turno": 0, "bloqueado": False, "estimado": ""}
+
+        def mostrar_revision(resultado: dict | None, turno: int) -> None:
+            """Lo que encontró revision.revisar: bloqueos y avisos con color, y el tiempo estimado."""
+            if not ventana.winfo_exists() or turno != revisando["turno"]:
+                return
+            for hijo in caja_avisos.winfo_children():
+                hijo.destroy()
+            if resultado is None:
+                etiqueta(caja_avisos, "Revisando las fotos…", fg=TENUE, tam=8).pack(fill="x")
+                revisando.update(bloqueado=False, estimado="")
+            else:
+                colores = {"bloqueo": "#fca5a5", "aviso": AVISO, "info": TENUE}
+                for nivel, texto in resultado["avisos"]:
+                    etiqueta(caja_avisos, texto, fg=colores.get(nivel, TENUE), tam=8, wraplength=480, justify="left").pack(fill="x", pady=1)
+                revisando["bloqueado"] = resultado["bloqueado"]
+                if resultado["estimado_s"]:
+                    quien = "según tus cosidos anteriores" if resultado["estimado_propio"] else "de referencia: varía según la computadora"
+                    revisando["estimado"] = f"Tiempo estimado: unos {max(1, round(resultado['estimado_s'] / 60))} minutos ({quien})."
+                    etiqueta(caja_avisos, revisando["estimado"], fg=TENUE, tam=8, wraplength=480, justify="left").pack(fill="x", pady=1)
+            mostrar_motor()
+
+        def revisar_en_hilo() -> None:
+            if not vuelos:
+                return
+            revisando["turno"] += 1
+            turno = revisando["turno"]
+            nombre, clave = vuelos[elegido.current()]["name"], cosido.SENSORES[sensor.current()][0]
+            mostrar_revision(None, turno)
+
+            def trabajo():
+                try:
+                    resultado = revision.revisar(nombre, clave, self.project.id)
+                except Exception:  # noqa: BLE001 - la revisión es una ayuda: sin ella se puede procesar igual
+                    logging.exception("No se pudo revisar el vuelo")
+                    resultado = {"avisos": [], "bloqueado": False, "estimado_s": None}
+                self.app.en_ventana(lambda: mostrar_revision(resultado, turno))
+
+            threading.Thread(target=trabajo, daemon=True, name="revision-vuelo").start()
 
         def refrescar(_e=None):
             ms = cosido.SENSORES[sensor.current()][0] == "ms"
@@ -1692,8 +1782,6 @@ class Espacio:
             textos = []
             if ms:
                 textos.append("Las 4 bandas se alinean entre sí y se pasan a reflectancia con el sensor de sol del dron.")
-            else:
-                textos.append("Surco tarda unos 3 minutos cada 200 fotos.")
             if vuelo:
                 omitidas = vuelo["ms"] if not ms else vuelo["rgb"]
                 usadas = vuelo["rgb"] if not ms else vuelo["ms"]
@@ -1701,6 +1789,7 @@ class Espacio:
             textos.append("Dejá la computadora enchufada y despierta.")
             pista.configure(text=" ".join(textos))
             mostrar_motor()
+            revisar_en_hilo()
 
         botones = tk.Frame(ventana, bg=PANEL)
         empezar = boton(botones, "Generar ortomosaico", lambda: None, fondo=BLANCO, frente="#111111", state="disabled")
@@ -1718,7 +1807,7 @@ class Espacio:
                 motor.configure(text="Surco listo: corre en esta computadora, sin instalar nada más.", fg="#86efac")
             else:
                 motor.configure(text=f"Surco no puede correr acá: {faltante.get('rgb') or 'faltan librerías'}", fg="#fca5a5")
-            empezar.configure(state="normal" if (listo and vuelos) else "disabled")
+            empezar.configure(state="normal" if (listo and vuelos and not revisando["bloqueado"]) else "disabled")
 
         faltante: dict[str, str | None] = {}
 

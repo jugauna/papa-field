@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rasterio
 
 from papa_field import api, cosido, surco
 from papa_field.surco import motor
@@ -233,3 +234,69 @@ def test_alertas_de_un_cosido_sospechoso():
     roto = {"fotos": 1690, "ubicadas": 1200, "etapas": [["fotos con menos de 50 puntos devueltas al GPS: 400", 1], ["georreferencia (1200 fotos con posición, escala 1.380)", 0.2]]}
     avisos = cosido.alertas(roto)
     assert len(avisos) == 3 and "1200 de 1690" in avisos[0] and "400 de 1690" in avisos[1] and "1.380" in avisos[2]
+
+
+def test_quitar_picos_borra_parches_imposibles_y_deja_el_relieve_real():
+    """3 parches de 5 x 5 m a más de 70 m de la mediana en 2 RUTA; un silo de 12 m sí es relieve."""
+    rng = np.random.default_rng(1)
+    campo = (42.0 + rng.normal(0, 0.4, (200, 300))).astype(np.float32)
+    campo[50:55, 60:65] = 119.0  # pico hacia arriba
+    campo[120:125, 200:205] = -103.0  # pico hacia abajo
+    campo[10:12, 10:12] = 150.0  # punto suelto
+    campo[100:108, 100:108] = 54.0  # un silo de 12 m: se queda
+    campo[:, 250:] = np.nan  # fuera del vuelo: sin dato
+    limpio, quitadas = motor.quitar_picos(campo, 1.0)
+    assert quitadas == 25 + 25 + 4
+    assert np.isnan(limpio[50:55, 60:65]).all() and np.isnan(limpio[120:125, 200:205]).all()
+    assert (limpio[100:108, 100:108] == 54.0).all()
+    assert np.isnan(limpio[:, 250:]).all() and not np.isnan(limpio[:, :250]).sum() == 0
+    assert np.nanmax(limpio) < 60 and np.nanmin(limpio) > 38
+    sano, cero = motor.quitar_picos(campo, 1.0, umbral=500.0)
+    assert cero == 0 and sano is campo
+
+
+def test_el_dsm_sale_sin_picos_con_puntos_de_un_modelo(tmp_path):
+    """superficie() de punta a punta con un modelo simulado: la mayoría de los puntos sobre un plano
+    y un grupito mal triangulado muy arriba."""
+    from types import SimpleNamespace as N
+
+    rng = np.random.default_rng(2)
+    puntos = []
+    for _ in range(40000):
+        x, y = rng.uniform(0, 300), rng.uniform(0, 200)
+        puntos.append(N(xyz=np.array([x, y, 2.0 + rng.normal(0, 0.1)]), error=0.5, track=N(length=lambda: 4)))
+    for _ in range(40):  # el parche malo: 40 puntos a 100 m de altura en un cuadro de 4 x 4 m
+        puntos.append(N(xyz=np.array([100 + rng.uniform(0, 4), 80 + rng.uniform(0, 4), 102.0]), error=0.5, track=N(length=lambda: 4)))
+    rec = N(points3D={i: p for i, p in enumerate(puntos)})
+    etapas = []
+    assert motor.superficie(rec, (442000.0, 5818000.0, 40.0), 32721, tmp_path / "dsm.tif", N(etapa=etapas.append)) is True
+    with rasterio.open(tmp_path / "dsm.tif") as dsm:
+        alturas = dsm.read(1, masked=True)
+    assert alturas.max() < 45 and alturas.min() > 38  # 40 m de origen + 2 m, sin el parche
+    assert "celdas atípicas descartadas" in etapas[-1]
+
+
+def test_la_calidad_del_cosido_queda_en_el_proyecto_por_sensor(surco_simulado, fixtures):
+    proyecto = api.crear_proyecto("Con calidad")
+    cosido.empezar(proyecto.id, _vuelo_en_deposito(fixtures), "rapido", "rgb")
+    _esperar_fin(proyecto.id)
+    assert cosido.revisar(proyecto.id)["status"] == "completed"
+    (calidad,) = cosido.leer_calidad(proyecto.id)
+    assert calidad["sensor"] == "rgb" and calidad["fotos"] == 3 and calidad["alertas"] == [] and calidad["resolucion_cm"] == 6.9
+
+    # Un multiespectral sospechoso se suma, no pisa al RGB, y avisa en el mensaje del cosido.
+    roto = {"fotos": 1690, "ubicadas": 1000, "segundos": 2000, "resolucion_cm": 7.9,
+            "etapas": [["fotos con menos de 50 puntos devueltas al GPS: 300", 1], ["georreferencia (1000 fotos con posición, escala 1.250)", 0.2]]}
+    guardado = cosido.guardar_calidad(proyecto.id, "ms", roto)
+    assert [c["sensor"] for c in cosido.leer_calidad(proyecto.id)] == ["rgb", "ms"]
+    assert guardado["devueltas_al_gps"] == 300 and guardado["escala"] == 1.25 and len(guardado["alertas"]) == 3
+
+
+def test_el_deposito_sabe_que_vuelos_ya_se_procesaron(surco_simulado, fixtures):
+    nombre = _vuelo_en_deposito(fixtures)
+    assert cosido.vuelos_procesados() == {}
+    proyecto = api.crear_proyecto("Procesado")
+    cosido.empezar(proyecto.id, nombre, "rapido", "rgb")
+    _esperar_fin(proyecto.id)
+    cosido.revisar(proyecto.id)
+    assert cosido.vuelos_procesados() == {nombre: {"sensores": ["rgb"], "proyectos": ["Procesado"]}}

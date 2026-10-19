@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "papa-field"
-version = "0.12.0"
+version = "0.13.0"
 description = "Papa Analytics de escritorio: el mismo análisis de lotes de papa, en esta computadora"
 requires-python = ">=3.11,<3.12"
 # El backend de la web (submódulo web/) trae sus dependencias en web/backend/requirements.txt.

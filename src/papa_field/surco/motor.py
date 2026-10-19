@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 from pathlib import Path
 
 import cv2
@@ -527,6 +528,34 @@ def modelar_suelo(rec: pycolmap.Reconstruction, celda: float, reloj: Reloj):
 NODATA_DSM = -9999.0
 
 
+def quitar_picos(alturas: np.ndarray, celda: float, umbral: float = 40.0, ventana_m: float = 15.0) -> tuple[np.ndarray, int]:
+    """Celdas con una altura imposible respecto de su entorno (unos pocos puntos mal triangulados:
+    en 2 RUTA, 3 parches de 5 x 5 m a entre 77 y 145 m de la mediana) pasan a vacío y después se
+    rellenan con las vecinas. El entorno es la mediana de bloques de `ventana_m`, que un parche chico
+    no mueve. El umbral es alto a propósito: un árbol de cortina o un silo (10 a 30 m) es relieve de
+    verdad. Devuelve la grilla limpia y cuántas celdas se descartaron."""
+    paso = max(1, round(ventana_m / celda))
+    alto, ancho = alturas.shape
+    h, w = -(-alto // paso) * paso, -(-ancho // paso) * paso
+    relleno = np.full((h, w), np.nan, np.float32)
+    relleno[:alto, :ancho] = alturas
+    bloques = relleno.reshape(h // paso, paso, w // paso, paso).transpose(0, 2, 1, 3).reshape(h // paso, w // paso, paso * paso)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        referencia = np.nanmedian(bloques, axis=2).astype(np.float32)
+    sin_dato = np.isnan(referencia)
+    if sin_dato.all():
+        return alturas, 0
+    referencia[sin_dato] = float(np.nanmedian(referencia))
+    ref = cv2.resize(referencia, (w, h), interpolation=cv2.INTER_LINEAR)[:alto, :ancho]
+    picos = np.abs(alturas - ref) > umbral  # NaN no compara: las celdas vacías quedan como están
+    if not picos.any():
+        return alturas, 0
+    limpia = alturas.copy()
+    limpia[picos] = np.nan
+    return limpia, int(picos.sum())
+
+
 def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, reloj: Reloj, celda: float = 1.0) -> bool:
     """DSM con los puntos del modelo, como el de OpenDroneMap en fast-orthophoto (que también
     sale de los puntos dispersos): mediana de alturas por celda, huecos chicos rellenados con
@@ -549,6 +578,7 @@ def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, re
     zs = puntos[orden, 2]
     alturas = np.full((alto, ancho), np.nan, np.float32)
     alturas.flat[unicas] = [zs[i + c // 2] for i, c in zip(inicio, cuenta)]
+    alturas, descartadas = quitar_picos(alturas, celda)
     # Sin dato a más de 4 m del punto más cercano y conectado con el borde: fuera del vuelo no se
     # inventa relieve. Los huecos de adentro (agua, pasto parejo: sin puntos) se rellenan, como ODM.
     vacio = np.isnan(alturas).astype(np.uint8)
@@ -576,7 +606,8 @@ def superficie(rec: pycolmap.Reconstruction, origen, epsg: int, salida: Path, re
     )
     with rasterio.open(salida, "w", **perfil) as destino:
         destino.write(dsm, 1)
-    reloj.etapa(f"modelo de superficie {ancho}x{alto} a {celda:g} m ({len(puntos)} puntos)")
+    extra = f", {descartadas} celdas atípicas descartadas" if descartadas else ""
+    reloj.etapa(f"modelo de superficie {ancho}x{alto} a {celda:g} m ({len(puntos)} puntos{extra})")
     return True
 
 

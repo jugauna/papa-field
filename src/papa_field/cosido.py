@@ -7,18 +7,20 @@ vuelo) y la ingesta del resultado como en services/odm_worker.py.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from papa_field import api, backend, portal, surco
+import papa_field
+from papa_field import api, backend, portal, revision, surco
 
 backend.preparar()
 
 from app.core.db import SessionLocal  # noqa: E402
-from app.models import PhotogrammetryJob  # noqa: E402
+from app.models import PhotogrammetryJob, Project  # noqa: E402
 from app.services.cog import project_dir, to_cog  # noqa: E402
 from app.services.deposito import resolve_flight  # noqa: E402
 from app.services.layers import KIND_FILES, upsert_layer  # noqa: E402
@@ -160,7 +162,80 @@ def registro(project_id: str, caracteres: int = 4000) -> str:
     return ruta.read_text(encoding="utf-8", errors="replace")[-caracteres:]
 
 
+def calidad_del_cosido(sensor: str, resumen: dict, avisos: list[str]) -> dict:
+    """Lo que la persona necesita para decidir si confía en el mosaico: cuántas fotos se ubicaron,
+    cuántas volvieron al GPS, la escala y las alertas. Queda en el proyecto, por sensor."""
+    devueltas = escala = None
+    for texto, _segundos in resumen.get("etapas") or []:
+        if (m := re.search(r"devueltas al GPS: (\d+)", texto)):
+            devueltas = int(m.group(1))
+        if (m := re.search(r"escala ([\d.]+)", texto)):
+            escala = float(m.group(1))
+    return {
+        "sensor": sensor,
+        "fecha": datetime.now().astimezone().isoformat(timespec="minutes"),
+        "version": papa_field.__version__,
+        "fotos": resumen.get("fotos") or 0,
+        "ubicadas": resumen.get("ubicadas") or 0,
+        "devueltas_al_gps": devueltas,
+        "escala": escala,
+        "resolucion_cm": resumen.get("resolucion_cm") or 0,
+        "segundos": resumen.get("segundos") or 0,
+        "alertas": avisos,
+    }
+
+
+def guardar_calidad(project_id: str, sensor: str, resumen: dict) -> dict:
+    from app.core.config import settings
+
+    calidad = calidad_del_cosido(sensor, resumen, alertas(resumen))
+    (project_dir(settings.data_dir, project_id) / f"calidad_{sensor}.json").write_text(
+        json.dumps(calidad, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    revision.anotar_duracion(sensor, calidad["fotos"], calidad["segundos"])
+    return calidad
+
+
+def leer_calidad(project_id: str) -> list[dict]:
+    """La calidad del último cosido de cada sensor del proyecto (RGB y multiespectral)."""
+    from app.core.config import settings
+
+    salida = []
+    for sensor in ("rgb", "ms"):
+        try:
+            salida.append(json.loads((project_dir(settings.data_dir, project_id) / f"calidad_{sensor}.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    return salida
+
+
 COLA_REGISTRO = 20000  # bytes del final de surco.log que viajan con un cosido fallido
+
+
+def vuelos_procesados() -> dict[str, dict]:
+    """Carpeta del Depósito → {'sensores': [...], 'proyectos': [...]} de los cosidos que terminaron,
+    para marcar en el Depósito lo que ya se procesó (y se puede borrar para liberar lugar)."""
+    backend.iniciar()
+    db = SessionLocal()
+    try:
+        filas = (
+            db.query(PhotogrammetryJob.images_dir, PhotogrammetryJob.sensor, Project.name)
+            .join(Project, Project.id == PhotogrammetryJob.project_id)
+            .filter(PhotogrammetryJob.status == "completed")
+            .all()
+        )
+    finally:
+        db.close()
+    salida: dict[str, dict] = {}
+    for carpeta, sensor, proyecto in filas:
+        if not carpeta:
+            continue
+        dato = salida.setdefault(Path(carpeta).name, {"sensores": [], "proyectos": []})
+        if sensor not in dato["sensores"]:
+            dato["sensores"].append(sensor)
+        if proyecto not in dato["proyectos"]:
+            dato["proyectos"].append(proyecto)
+    return salida
 
 
 def alertas(resumen: dict) -> list[str]:
@@ -168,7 +243,7 @@ def alertas(resumen: dict) -> list[str]:
     excepción: así se ve en el portal). Sale de las etapas del resumen de Surco."""
     fotos, ubicadas = resumen.get("fotos") or 0, resumen.get("ubicadas") or 0
     salida = []
-    if fotos and ubicadas < 0.9 * fotos:
+    if fotos and "ubicadas" in resumen and ubicadas < 0.9 * fotos:
         salida.append(f"Solo se ubicaron {ubicadas} de {fotos} fotos")
     for texto, _segundos in resumen.get("etapas") or []:
         devueltas = re.search(r"devueltas al GPS: (\d+)", texto)
@@ -238,6 +313,13 @@ def revisar(project_id: str) -> dict:
         _actualizar(datos["id"], status="failed", message=f"Surco armó el ortomosaico pero falló al guardarlo: {exc}"[:700])
         _informar(project_id, datos, fin, "fallo", f"Surco armó el ortomosaico pero falló al guardarlo: {exc}")
         return estado(project_id)
+    resumen = fin.get("resumen") or {}
+    try:
+        calidad = guardar_calidad(project_id, datos.get("sensor") or "rgb", resumen)
+        if calidad["alertas"]:
+            mensaje += " · Revisá el mosaico antes de usarlo: " + "; ".join(calidad["alertas"])
+    except Exception:  # noqa: BLE001 - la calidad es un extra: el mosaico ya está cargado
+        logging.warning("No se pudo guardar la calidad del cosido", exc_info=True)
     _actualizar(datos["id"], status="completed", progress=100, message=mensaje)
     _informar(project_id, datos, fin, "ok")
     return estado(project_id)

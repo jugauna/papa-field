@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import papa_field
-from papa_field import api, backend, configuracion, cosido, licencia, portal
+from papa_field import api, backend, configuracion, cosido, licencia, portal, proyectos_io
 from papa_field.rutas import carpeta_datos, ruta_icono
 from papa_field.widgets import (
     tam_letra,
@@ -317,6 +318,9 @@ class Aplicacion:
         marco.grid_columnconfigure(0, weight=1)
         cabeza = tk.Frame(marco, bg=FONDO)
         cabeza.grid(row=0, column=0, sticky="ew", padx=28, pady=(22, 6))
+        importar = etiqueta(cabeza, "Importar proyecto…", fg=SUAVE, bg=FONDO, tam=9, cursor="hand2")
+        importar.pack(side="right", anchor="n", pady=(6, 0))
+        importar.bind("<Button-1>", lambda _e: self.importar_proyecto())
         etiqueta(cabeza, "Todos los proyectos", fg=TEXTO, bg=FONDO, tam=17, negrita=True).pack(anchor="w")
         etiqueta(cabeza, "Los lotes quedan en esta computadora, en una base igual a la de la web.", bg=FONDO).pack(anchor="w", pady=(4, 0))
         lista = Desplazable(marco, bg=FONDO)
@@ -337,6 +341,22 @@ class Aplicacion:
         nueva.grid(row=posicion // 3, column=posicion % 3, padx=8, pady=8, sticky="nsew")
         for columna in range(3):
             lista.interior.grid_columnconfigure(columna, weight=1, uniform="tarjetas")
+
+    def importar_proyecto(self) -> None:
+        """Abre un .papafield que exportó otra Papa Field. Crea un proyecto nuevo: nunca pisa uno existente."""
+        archivo = filedialog.askopenfilename(
+            parent=self.root,
+            title="Importar proyecto",
+            filetypes=[("Proyecto de Papa Field", "*" + proyectos_io.EXTENSION), ("Todos", "*.*")],
+        )
+        if not archivo:
+            return
+        self.tarea(
+            "Importando el proyecto (puede tardar unos minutos)…",
+            lambda: proyectos_io.importar(Path(archivo)),
+            lambda proyecto: (self.estado.set(f"Proyecto importado: {proyecto.name}"), self.abrir_proyecto(proyecto.id, avisar=False)),
+            "No se pudo importar el proyecto",
+        )
 
     def _tarjeta(self, padre: tk.Misc, project) -> tk.Frame:
         tarjeta = tk.Frame(padre, bg=TARJETA, highlightthickness=1, highlightbackground=BORDE, cursor="hand2")
@@ -425,7 +445,7 @@ class Aplicacion:
         marco = tk.Frame(self.cuerpo, bg=FONDO)
         marco.grid(row=0, column=0, sticky="nsew", padx=28, pady=20)
         marco.grid_columnconfigure(0, weight=1)
-        marco.grid_rowconfigure(2, weight=1)
+        marco.grid_rowconfigure(3, weight=1)
         etiqueta(marco, "Depósito", fg=TEXTO, bg=FONDO, tam=17, negrita=True).grid(row=0, column=0, sticky="w")
         etiqueta(
             marco,
@@ -433,10 +453,24 @@ class Aplicacion:
             "archivos .mrk, .txt, .json y .csv del dron, hasta 90 MB por archivo. Si se corta, al repetir saltea las que ya están.",
             bg=FONDO,
             wraplength=900,
-        ).grid(row=1, column=0, sticky="w", pady=(4, 12))
+        ).grid(row=1, column=0, sticky="w", pady=(4, 4))
+        vuelos = api.vuelos()
+        self._procesados = cosido.vuelos_procesados()
+        try:
+            libre = shutil.disk_usage(carpeta_datos()).free
+        except OSError:
+            libre = None
+        total = sum(v["bytes"] for v in vuelos)
+        etiqueta(
+            marco,
+            f"El Depósito ocupa {_bytes(total)} en {len(vuelos)} carpetas" + (f" y quedan {_bytes(libre)} libres en este disco." if libre is not None else "."),
+            bg=FONDO,
+            fg=TENUE,
+            tam=8,
+        ).grid(row=2, column=0, sticky="w", pady=(0, 10))
 
         cuerpo = tk.Frame(marco, bg=FONDO)
-        cuerpo.grid(row=2, column=0, sticky="nsew")
+        cuerpo.grid(row=3, column=0, sticky="nsew")
         cuerpo.grid_columnconfigure(0, minsize=px(cuerpo, 290))
         cuerpo.grid_columnconfigure(1, weight=1)
         cuerpo.grid_rowconfigure(0, weight=1)
@@ -446,7 +480,6 @@ class Aplicacion:
         izquierda.grid_rowconfigure(1, weight=1)
         self._nueva_carpeta(izquierda)
 
-        vuelos = api.vuelos()
         nombres = [v["name"] for v in vuelos]
         if self.vuelo_elegido not in nombres:
             self.vuelo_elegido = nombres[0] if nombres else None
@@ -499,6 +532,9 @@ class Aplicacion:
         detalle = f"{fotos} · {_bytes(vuelo['bytes'])}"
         if vuelo.get("mosaicos"):
             detalle += f" · {vuelo['mosaicos']} mosaicos"
+        hecho = self._procesados.get(vuelo["name"])
+        if hecho:
+            detalle += " · procesada"
         titulo = etiqueta(fila, vuelo["name"], fg=TEXTO, bg=fondo, negrita=True, anchor="w", cursor="hand2")
         titulo.pack(fill="x", padx=10, pady=(6, 0))
         sub = etiqueta(fila, detalle, bg=fondo, tam=8, anchor="w", cursor="hand2")
@@ -542,6 +578,11 @@ class Aplicacion:
         subir.pack(fill="x", padx=14, pady=(12, 4))
         subir.bind("<Button-1>", lambda _e: self._agregar_fotos(vuelo["name"], progreso))
         progreso.pack(fill="x", padx=14)
+        estado_proceso = _estado_de_proceso(vuelo, self._procesados.get(vuelo["name"]))
+        if estado_proceso:
+            etiqueta(marco, estado_proceso[0], fg=estado_proceso[1], tam=8, wraplength=640, justify="left", anchor="w").pack(
+                fill="x", padx=14, pady=(6, 0)
+            )
         if not archivos:
             nota(marco, "Esta carpeta no tiene archivos.").pack_configure(padx=14, pady=8)
             return
@@ -566,7 +607,7 @@ class Aplicacion:
         def trabajo():
             """La subida de la web (POST /deposito/vuelos/{name}/archivos), archivo por archivo."""
             archivos = sorted(ruta for ruta in Path(carpeta).rglob("*") if ruta.is_file())
-            copiados, repetidos, rechazados = 0, 0, []
+            copiados, repetidos, rechazados, enlazados = 0, 0, [], 0
             for numero, ruta in enumerate(archivos, start=1):
                 try:
                     fila = api.subir_archivo(vuelo, ruta)
@@ -577,12 +618,15 @@ class Aplicacion:
                         repetidos += 1
                     else:
                         copiados += 1
+                        enlazados += bool(fila.get("enlazado"))
                 avance(numero, len(archivos))
-            return copiados, repetidos, rechazados
+            return copiados, repetidos, rechazados, enlazados
 
         def listo(resultado):
-            copiados, repetidos, rechazados = resultado
+            copiados, repetidos, rechazados, enlazados = resultado
             texto = f"Se copiaron {copiados} archivos." if copiados != 1 else "Se copió 1 archivo."
+            if enlazados:
+                texto += f" {enlazados} no ocuparon lugar: estaban en el mismo disco y quedaron enlazados."
             if repetidos:
                 texto += f" {repetidos} ya estaban."
             if rechazados:
@@ -996,6 +1040,26 @@ class Aplicacion:
             if not seguir:
                 return
         self.root.destroy()
+
+
+def _estado_de_proceso(vuelo: dict, hecho: dict | None) -> tuple[str, str] | None:
+    """Qué dice el Depósito de una carpeta: si ya se procesó y se puede borrar para liberar lugar."""
+    nombres = {"rgb": "RGB", "ms": "multiespectral"}
+    con_fotos = [clave for clave, cantidad in (("rgb", vuelo["rgb"]), ("ms", vuelo["ms"])) if cantidad]
+    if not con_fotos:
+        return None
+    hechos = hecho["sensores"] if hecho else []
+    faltan = [nombres[s] for s in con_fotos if s not in hechos]
+    if not hecho:
+        return "Todavía no se procesó. Abrí un proyecto → Procesar vuelo (fotos).", TENUE
+    proyectos = ", ".join(hecho["proyectos"])
+    if faltan:
+        return f"Procesada ({', '.join(nombres[s] for s in hechos if s in nombres)}) en {proyectos}. Falta procesar: {', '.join(faltan)}.", AVISO
+    return (
+        f"Ya se procesó ({' y '.join(nombres[s] for s in con_fotos)}) en {proyectos}. Si no vas a volver a coser este vuelo, "
+        f"podés eliminar la carpeta y liberar {_bytes(vuelo['bytes'])}: los proyectos y tus fotos originales no se tocan.",
+        VERDE,
+    )
 
 
 def _bytes(valor: int) -> str:

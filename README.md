@@ -45,6 +45,14 @@ pymanager install 3.11
 
 **Exportar el ortomosaico:** en el panel de capas, **Exportar ortomosaico** guarda el GeoTIFF de la capa elegida (ortomosaico, multiespectral, DSM o un índice) con su georreferencia, para abrirlo en QGIS u otro programa (`api.exportar_capa`: copia el archivo del proyecto). Un campo grande pasa los 4 GB. Sigue andando con la prueba vencida.
 
+**Pasar un proyecto a otra computadora:** en **Exportar ortomosaico → Proyecto completo** se guarda un `.papafield` (un ZIP con las capas y las zonas, sin las fotos) y en **Proyectos → Importar proyecto** otra Papa Field lo abre como proyecto nuevo, sin pisar ninguno (`papa_field/proyectos_io.py`). Exportar sigue andando con la prueba vencida; importar no.
+
+**Procesar un vuelo con red de seguridad:** antes de coser, el diálogo revisa el vuelo (`revision.py`): menos de 3 fotos, fotos sin GPS ni `.MRK` (no deja procesar), disparos multiespectrales sin las 4 bandas, varias baterías juntas, el lugar que va a ocupar el cosido y el tiempo estimado con lo que tardaron los cosidos anteriores en esa computadora (`historial-cosidos.json`; sin historial, una referencia). Al terminar, **Info → Calidad del cosido** muestra cuántas fotos se ubicaron, la escala y las alertas, por sensor (`calidad_rgb.json` y `calidad_ms.json` en la carpeta del proyecto).
+
+**Depósito y espacio:** muestra lo que ocupa y lo que queda libre, y marca las carpetas que ya se procesaron (y se pueden borrar sin perder nada del proyecto). Las fotos que ya están en el mismo disco del Depósito se **enlazan** en vez de copiarse (`api._enlazar`): no ocupan lugar de más ni tardan; si el disco es otro (la tarjeta del dron, un disco de red), se copian como siempre.
+
+**Modelo de superficie:** `motor.quitar_picos` descarta las celdas con una altura imposible respecto de su entorno (más de 40 m de la mediana de bloques de 15 m) antes de rellenar. Un árbol de cortina o un silo es relieve y se queda.
+
 ## Traer proyectos de la web
 
 ```
@@ -92,6 +100,10 @@ Arma `PapaField-<versión>-windows.zip` en `%LOCALAPPDATA%\Papa Field\paquete` (
 ### Mac
 
 `instalador/construir-mac.sh [--autoprueba]` arma `Papa Field.app` y `PapaField-<versión>-macos.zip` en `paquete-mac/`. Tiene que correr en una Mac: sin una a mano, GitHub Actions lo hace (**Actions → Mac → Run workflow**, `.github/workflows/mac.yml`) en una Mac con Apple Silicon, con las pruebas y la autoprueba de la app armada, y deja el .zip como artefacto. El submódulo privado de la web se baja con una llave de solo lectura (secreto `WEB_DEPLOY_KEY`). El .zip se publica en el portal como plataforma Mac; "Buscar actualización" cambia `Papa Field.app` por la nueva y la abre. Sin firma de Apple, la primera vez hay que abrirla desde **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente**.
+
+## Publicar una versión
+
+`.\scripts\publicar.ps1 -Notas "qué cambió"` hace todo junto: revisa que lo commiteado esté pusheado, arma Windows (instala y corre la autoprueba), lanza Mac en GitHub, copia los dos `.zip` a la carpeta de versiones del portal y los registra en server1. Si falla a la mitad se vuelve a correr y saltea lo ya publicado. `-SinMac` publica solo Windows y `-Simular` muestra los pasos sin hacer nada. Necesita `gh` con la cuenta dueña del repo y `ssh` a server1 sin clave.
 
 ## Cosido con Surco
 

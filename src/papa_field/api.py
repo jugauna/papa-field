@@ -8,6 +8,7 @@ persona llegan como ErrorUsuario, venga de un HTTPException o de un UserError.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -371,6 +372,29 @@ def archivos_vuelo(nombre: str) -> dict:
     return _llamar(api_deposito.get_flight, nombre, sesion=False)
 
 
+def _enlazar(nombre: str, ruta: Path, sobrescribir: bool) -> dict | None:
+    """Si la foto está en el mismo disco que el Depósito, se enlaza en vez de copiarla: no ocupa lugar
+    de más ni tarda (un vuelo con las dos cámaras son ~80 GB). Las fotos no se modifican, así que un
+    enlace es igual que una copia; borrar la carpeta del Depósito no toca el original. None si no
+    se puede (otro disco, la tarjeta del dron, un tipo o tamaño que rechaza la copia normal)."""
+    from app.services.deposito import MAX_FILE_BYTES, resolve_flight, safe_filename
+
+    try:
+        carpeta = resolve_flight(nombre)
+        origen = ruta.stat()
+        if not carpeta.is_dir() or origen.st_size > MAX_FILE_BYTES or origen.st_dev != carpeta.stat().st_dev:
+            return None
+        destino = carpeta / safe_filename(ruta.name)
+        if destino.exists():
+            if destino.stat().st_size == origen.st_size and not sobrescribir:
+                return {"name": destino.name, "bytes": origen.st_size, "skipped": True}
+            destino.unlink()
+        os.link(ruta, destino)
+    except (OSError, ValueError, UserError):
+        return None
+    return {"name": destino.name, "bytes": origen.st_size, "skipped": False, "enlazado": True}
+
+
 def _abrir_con_reintentos(ruta: Path, intentos: int = 3, espera: float = 1.5) -> UploadFile:
     """Un disco de red (P:) se corta a veces un instante: se reintenta antes de dar el archivo por perdido."""
     for intento in range(1, intentos + 1):
@@ -384,6 +408,9 @@ def _abrir_con_reintentos(ruta: Path, intentos: int = 3, espera: float = 1.5) ->
 
 def subir_archivo(nombre: str, ruta: Path, sobrescribir: bool = False):
     """POST /deposito/vuelos/{name}/archivos. Un archivo ilegible es un ErrorUsuario: la copia sigue con los demás."""
+    enlazado = _enlazar(nombre, ruta, sobrescribir)
+    if enlazado is not None:
+        return enlazado
     archivo = _abrir_con_reintentos(ruta)
     try:
         return _llamar(api_deposito.upload_file, nombre, file=archivo, overwrite=sobrescribir, _=_editor(), sesion=False)

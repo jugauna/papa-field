@@ -52,7 +52,45 @@ def test_un_archivo_ilegible_no_corta_la_copia(monkeypatch, tmp_path):
 
     monkeypatch.setattr(api, "_archivo", archivo)
     monkeypatch.setattr(api.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(api, "_enlazar", lambda *_a, **_k: None)  # un disco de red no se enlaza: se copia
     assert api.subir_archivo("ruta-red", bueno)
     with pytest.raises(api.ErrorUsuario, match="disco de red"):
         api.subir_archivo("ruta-red", malo)
     assert len(intentos) == 3
+
+
+def test_las_fotos_del_mismo_disco_se_enlazan_y_si_no_se_copian(monkeypatch, tmp_path):
+    """Un vuelo con las dos cámaras son ~80 GB: si las fotos ya están en el disco del Depósito se
+    enlazan (sin ocupar lugar ni tardar); si no se puede, se copia como siempre."""
+    import os
+
+    api.crear_vuelo("ruta-enlace")
+    foto = tmp_path / "DJI_0001_D.JPG"
+    foto.write_bytes(b"\xff\xd8\xff\xd9" * 100)
+    fila = api.subir_archivo("ruta-enlace", foto)
+    assert fila["enlazado"] and not fila["skipped"]
+    from app.services.deposito import resolve_flight
+
+    ruta = resolve_flight("ruta-enlace") / "DJI_0001_D.JPG"
+    assert os.path.samefile(ruta, foto) and ruta.stat().st_nlink >= 2
+    # Repetir salta la que ya está, y sobrescribir la reemplaza.
+    assert api.subir_archivo("ruta-enlace", foto)["skipped"] is True
+    assert api.subir_archivo("ruta-enlace", foto, sobrescribir=True)["enlazado"] is True
+    # Borrar la carpeta del Depósito no toca el original.
+    api.borrar_vuelo("ruta-enlace")
+    assert foto.read_bytes() == b"\xff\xd8\xff\xd9" * 100
+
+    # Si el sistema no deja enlazar (otro tipo de disco), se copia.
+    api.crear_vuelo("ruta-copia")
+    monkeypatch.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(OSError("sin enlaces")))
+    copiada = api.subir_archivo("ruta-copia", foto)
+    assert not copiada.get("enlazado") and not copiada["skipped"]
+    assert not os.path.samefile(resolve_flight("ruta-copia") / "DJI_0001_D.JPG", foto)
+    # Un tipo o un tamaño que la copia normal rechaza no se cuela por el enlace.
+    with pytest.raises(api.ErrorUsuario, match="Tipo no permitido"):
+        api.subir_archivo("ruta-copia", _escribir(tmp_path / "datos.nav", b"x"))
+
+
+def _escribir(ruta, contenido: bytes):
+    ruta.write_bytes(contenido)
+    return ruta

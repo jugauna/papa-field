@@ -228,3 +228,87 @@ def test_exportar_ortomosaico_desde_la_ventana(root, lote_con_vari, tmp_path, mo
     guardar.invoke()
     _esperar(root, lambda: destino.is_file() and not app.ocupado.get())
     assert "Guardado" in app.estado.get()
+
+
+def test_exportar_el_proyecto_completo_y_volver_a_importarlo(root, lote_con_vari, tmp_path, monkeypatch):
+    """El diálogo ofrece "Proyecto completo" y Proyectos → Importar proyecto lo abre como uno nuevo."""
+    from tkinter import filedialog, ttk
+
+    app = _abrir(root, lote_con_vari)
+    destino = tmp_path / "lote.papafield"
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **_k: str(destino))
+    app.espacio.dialogo_exportar()
+    root.update()
+    ventana = next(h for h in root.winfo_children() if isinstance(h, tk.Toplevel))
+
+    def buscar(w):
+        for h in w.winfo_children():
+            yield h
+            yield from buscar(h)
+
+    combo = next(w for w in buscar(ventana) if isinstance(w, ttk.Combobox))
+    assert "Proyecto completo" in combo.cget("values")[-1]
+    combo.current(len(combo.cget("values")) - 1)
+    next(w for w in buscar(ventana) if isinstance(w, tk.Button) and w.cget("text") == "Guardar…").invoke()
+    _esperar(root, lambda: destino.is_file() and not app.ocupado.get())
+    assert "Proyecto guardado" in app.estado.get()
+
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **_k: str(destino))
+    app.importar_proyecto()
+    _esperar(root, lambda: len(api.proyectos()) == 2 and not app.ocupado.get())
+    assert "importado" in app.estado.get() and {p.name for p in api.proyectos()} == {"Lote prueba", "Lote prueba (2)"}
+
+
+def test_la_pestana_info_muestra_la_calidad_del_cosido(root, lote_con_vari):
+    """Sin calidad no hay sección; con ella, se ve cuántas fotos se ubicaron y las alertas."""
+    from papa_field import cosido
+
+    def textos(w):
+        for h in w.winfo_children():
+            if isinstance(h, tk.Label):
+                yield h.cget("text")
+            yield from textos(h)
+
+    app = _abrir(root, lote_con_vari)
+    app.espacio.set_tab("info")
+    root.update()
+    assert "CALIDAD DEL COSIDO" not in " ".join(textos(root))
+    cosido.guardar_calidad(lote_con_vari, "ms", {"fotos": 100, "ubicadas": 60, "segundos": 90, "etapas": []})
+    app.espacio.set_tab("visual")
+    app.espacio.set_tab("info")
+    root.update()
+    todo = " ".join(textos(root))
+    assert "CALIDAD DEL COSIDO" in todo and "Multiespectral · Revisalo" in todo and "60 de 100" in todo
+    assert "Solo se ubicaron 60 de 100 fotos" in todo
+
+
+def test_estado_de_proceso_de_una_carpeta_del_deposito():
+    """El Depósito dice si una carpeta ya se procesó (y se puede borrar) o qué falta procesar."""
+    from papa_field.app import _estado_de_proceso
+
+    vuelo = {"rgb": 1690, "ms": 6760, "images": 8450, "bytes": 84_000_000_000}
+    assert _estado_de_proceso(vuelo, None)[0].startswith("Todavía no se procesó")
+    parcial = _estado_de_proceso(vuelo, {"sensores": ["rgb"], "proyectos": ["Ruta 2"]})
+    assert "Falta procesar: multiespectral" in parcial[0]
+    completo = _estado_de_proceso(vuelo, {"sensores": ["rgb", "ms"], "proyectos": ["Ruta 2", "Otro"]})
+    assert "RGB y multiespectral" in completo[0] and "Ruta 2, Otro" in completo[0] and "78.2 GB" in completo[0]
+    solo_rgb = {"rgb": 392, "ms": 0, "images": 392, "bytes": 3_000_000_000}
+    assert "Falta" not in _estado_de_proceso(solo_rgb, {"sensores": ["rgb"], "proyectos": ["X"]})[0]
+    assert _estado_de_proceso({"rgb": 0, "ms": 0, "images": 0, "bytes": 0}, None) is None
+
+
+def test_el_deposito_muestra_lo_que_ocupa_y_lo_que_queda(root, lote_con_vari, fixtures):
+    def textos(w):
+        for h in w.winfo_children():
+            if isinstance(h, tk.Label):
+                yield h.cget("text")
+            yield from textos(h)
+
+    api.crear_vuelo("2026-09-18-espacio")
+    api.subir_archivo("2026-09-18-espacio", fixtures / "vuelo" / "DJI_20260918110250_0001_D.JPG")
+    app = _abrir(root, lote_con_vari)
+    app.ver_deposito()
+    root.update()
+    todo = " ".join(textos(root))
+    assert "El Depósito ocupa" in todo and "en 1 carpetas" in todo and "libres en este disco" in todo
+    assert "Todavía no se procesó" in todo
