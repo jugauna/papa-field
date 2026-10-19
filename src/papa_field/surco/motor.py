@@ -528,12 +528,16 @@ def modelar_suelo(rec: pycolmap.Reconstruction, celda: float, reloj: Reloj):
 NODATA_DSM = -9999.0
 
 
-def quitar_picos(alturas: np.ndarray, celda: float, umbral: float = 40.0, ventana_m: float = 15.0) -> tuple[np.ndarray, int]:
+def quitar_picos(
+    alturas: np.ndarray, celda: float, sobre: float = 40.0, bajo: float = 12.0, ventana_m: float = 15.0
+) -> tuple[np.ndarray, int]:
     """Celdas con una altura imposible respecto de su entorno (unos pocos puntos mal triangulados:
-    en 2 RUTA, 3 parches de 5 x 5 m a entre 77 y 145 m de la mediana) pasan a vacío y después se
-    rellenan con las vecinas. El entorno es la mediana de bloques de `ventana_m`, que un parche chico
-    no mueve. El umbral es alto a propósito: un árbol de cortina o un silo (10 a 30 m) es relieve de
-    verdad. Devuelve la grilla limpia y cuántas celdas se descartaron."""
+    en 2 RUTA, parches de 5 x 8 m a entre 15 y 145 m de la mediana, en otro lugar en cada corrida)
+    pasan a vacío y después se rellenan con las vecinas. El entorno es la mediana de bloques de
+    `ventana_m`, que un parche chico no mueve. Los límites no son iguales: un árbol de cortina o un
+    silo puede subir 30 a 40 m sobre el lote (`sobre`), pero un pozo de más de 12 m (`bajo`) en un
+    lote es casi siempre un error; un canal o una zanja (unos 3 a 5 m) se quedan. Devuelve la grilla
+    limpia y cuántas celdas se descartaron."""
     paso = max(1, round(ventana_m / celda))
     alto, ancho = alturas.shape
     h, w = -(-alto // paso) * paso, -(-ancho // paso) * paso
@@ -548,7 +552,8 @@ def quitar_picos(alturas: np.ndarray, celda: float, umbral: float = 40.0, ventan
         return alturas, 0
     referencia[sin_dato] = float(np.nanmedian(referencia))
     ref = cv2.resize(referencia, (w, h), interpolation=cv2.INTER_LINEAR)[:alto, :ancho]
-    picos = np.abs(alturas - ref) > umbral  # NaN no compara: las celdas vacías quedan como están
+    desvio = alturas - ref
+    picos = (desvio > sobre) | (desvio < -bajo)  # NaN no compara: las celdas vacías quedan como están
     if not picos.any():
         return alturas, 0
     limpia = alturas.copy()

@@ -51,7 +51,7 @@ pymanager install 3.11
 
 **Depósito y espacio:** muestra lo que ocupa y lo que queda libre, y marca las carpetas que ya se procesaron (y se pueden borrar sin perder nada del proyecto). Las fotos que ya están en el mismo disco del Depósito se **enlazan** en vez de copiarse (`api._enlazar`): no ocupan lugar de más ni tardan; si el disco es otro (la tarjeta del dron, un disco de red), se copian como siempre.
 
-**Modelo de superficie:** `motor.quitar_picos` descarta las celdas con una altura imposible respecto de su entorno (más de 40 m de la mediana de bloques de 15 m) antes de rellenar. Un árbol de cortina o un silo es relieve y se queda.
+**Modelo de superficie:** `motor.quitar_picos` descarta las celdas con una altura imposible respecto de su entorno (más de 40 m por encima o 12 m por debajo de la mediana de bloques de 15 m) antes de rellenar. Un árbol de cortina o un silo es relieve y se queda.
 
 ## Traer proyectos de la web
 

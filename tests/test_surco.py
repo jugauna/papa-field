@@ -251,8 +251,20 @@ def test_quitar_picos_borra_parches_imposibles_y_deja_el_relieve_real():
     assert (limpio[100:108, 100:108] == 54.0).all()
     assert np.isnan(limpio[:, 250:]).all() and not np.isnan(limpio[:, :250]).sum() == 0
     assert np.nanmax(limpio) < 60 and np.nanmin(limpio) > 38
-    sano, cero = motor.quitar_picos(campo, 1.0, umbral=500.0)
+    sano, cero = motor.quitar_picos(campo, 1.0, sobre=500.0, bajo=500.0)
     assert cero == 0 and sano is campo
+
+
+def test_quitar_picos_distingue_un_pozo_falso_de_una_zanja_real():
+    """2 RUTA, corrida del 19/10: un parche de 7 x 8 m a 16-26 m por debajo, que el límite de 40 m dejaba pasar."""
+    rng = np.random.default_rng(3)
+    campo = (42.0 + rng.normal(0, 0.3, (200, 300))).astype(np.float32)
+    campo[80:88, 150:157] = 20.0  # pozo imposible: 22 m abajo
+    campo[30:160, 60:63] -= 4.0  # una zanja de 4 m, de verdad
+    campo[20:23, 200:230] += 25.0  # una cortina de árboles de 25 m
+    limpio, quitadas = motor.quitar_picos(campo, 1.0)
+    assert quitadas == 8 * 7 and np.isnan(limpio[80:88, 150:157]).all()
+    assert not np.isnan(limpio[30:160, 60:63]).any() and not np.isnan(limpio[20:23, 200:230]).any()
 
 
 def test_el_dsm_sale_sin_picos_con_puntos_de_un_modelo(tmp_path):
