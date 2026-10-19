@@ -99,6 +99,8 @@ def componer(caja: tuple[float, float, float, float], ancho: int, alto: int, baj
         if (x1 - x0 + 1) * (y1 - y0 + 1) <= MAX_TESELAS or z == 0:
             break
         z -= 1
+    if x1 < x0 or y1 < y0:  # la vista cae entera fuera del mundo: solo el color del fondo
+        return Image.new("RGB", (ancho, alto), (16, 22, 18)), False
     lienzo = Image.new("RGB", ((x1 - x0 + 1) * TAM, (y1 - y0 + 1) * TAM), (16, 22, 18))
     faltan = False
     pares = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
@@ -116,5 +118,23 @@ def componer(caja: tuple[float, float, float, float], ancho: int, alto: int, baj
     arriba = (ORIGEN - caja[3]) / lado * TAM - y0 * TAM
     derecha = (caja[2] + ORIGEN) / lado * TAM - x0 * TAM
     abajo = (ORIGEN - caja[1]) / lado * TAM - y0 * TAM
-    recorte = lienzo.resize((ancho, alto), Image.Resampling.BILINEAR, box=(izquierda, arriba, derecha, abajo))
-    return recorte, faltan
+    return _recortar(lienzo, (izquierda, arriba, derecha, abajo), ancho, alto), faltan
+
+
+def _recortar(lienzo: Image.Image, caja: tuple[float, float, float, float], ancho: int, alto: int) -> Image.Image:
+    """La parte `caja` (en píxeles del lienzo) llevada a ancho x alto. Si la vista se sale del
+    lienzo (alejada hasta pasar el borde del mundo, o por redondeo), lo de afuera queda del color
+    del fondo: Pillow rechaza una caja fuera de la imagen ("box offset can't be negative")."""
+    izquierda, arriba, derecha, abajo = caja
+    if izquierda >= 0 and arriba >= 0 and derecha <= lienzo.width and abajo <= lienzo.height:
+        return lienzo.resize((ancho, alto), Image.Resampling.BILINEAR, box=caja)
+    fondo = Image.new("RGB", (ancho, alto), (16, 22, 18))
+    i0, a0 = max(izquierda, 0.0), max(arriba, 0.0)
+    d0, b0 = min(derecha, float(lienzo.width)), min(abajo, float(lienzo.height))
+    if d0 - i0 < 1 or b0 - a0 < 1 or derecha <= izquierda or abajo <= arriba:
+        return fondo
+    escala_x, escala_y = ancho / (derecha - izquierda), alto / (abajo - arriba)
+    ancho_parte, alto_parte = max(1, round((d0 - i0) * escala_x)), max(1, round((b0 - a0) * escala_y))
+    parte = lienzo.resize((ancho_parte, alto_parte), Image.Resampling.BILINEAR, box=(i0, a0, d0, b0))
+    fondo.paste(parte, (round((i0 - izquierda) * escala_x), round((a0 - arriba) * escala_y)))
+    return fondo

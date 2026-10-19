@@ -20,6 +20,7 @@ class Portal:
     def __init__(self):
         self.token = "tok-1"
         self.recibidos: list[dict] = []
+        self.cosidos: list[dict] = []
         self.equipo: dict = {}
         self.ultima = {
             "id": 7,
@@ -51,6 +52,10 @@ class Portal:
             errores = json.loads(pedido.content)["errores"]
             self.recibidos += errores
             return httpx.Response(200, json={"guardados": len(errores)})
+        if ruta == "/api/v1/cosidos":
+            cosidos = json.loads(pedido.content)["cosidos"]
+            self.cosidos += cosidos
+            return httpx.Response(200, json={"guardados": len(cosidos)})
         return httpx.Response(404, json={"detail": "no"})
 
 
@@ -141,3 +146,25 @@ def test_errores_anotados_se_mandan_sin_rutas_del_equipo(servidor):
     portal.ingresar("ana", "clave-segura")
     assert portal.enviar_errores() == 1
     assert servidor.recibidos[0]["tipo"] == "FileNotFoundError" and portal.pendientes() == []
+
+
+def test_errores_e_informes_de_cosido_viajan_juntos_y_sin_rutas(servidor, monkeypatch):
+    portal.ingresar("ana", "clave-segura")
+    portal.anotar_error("ValueError", "falló", "traza")
+    portal.anotar_cosido({"resultado": "fallo", "fotos": 12, "mensaje": f"no se leyó {Path.home()}/x.tif", "cola": f"en {Path.home()}"})
+    assert portal.enviar_todo() == 2
+    assert [e["tipo"] for e in servidor.recibidos] == ["ValueError"]
+    (informe,) = servidor.cosidos
+    assert informe["resultado"] == "fallo" and informe["version"] == portal.papa_field.__version__
+    assert str(Path.home()) not in json.dumps(informe) and "~" in informe["mensaje"]
+    assert portal.enviar_todo() == 0  # lo enviado no se repite
+
+    # Sin conexión quedan anotados para la próxima.
+    def sin_red(*_a, **_k):
+        raise httpx.ConnectError("sin red")
+
+    monkeypatch.setattr(portal, "_cliente", lambda: httpx.Client(base_url="https://portal.test", transport=httpx.MockTransport(sin_red)))
+    portal.anotar_cosido({"resultado": "ok", "fotos": 3})
+    with pytest.raises(portal.ErrorPortal):
+        portal.enviar_todo()
+    assert len(portal._pendientes_crudos(portal.carpeta_datos() / portal.COSIDOS)) == 1

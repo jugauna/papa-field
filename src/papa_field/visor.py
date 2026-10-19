@@ -290,7 +290,11 @@ class Visor:
             lista = self._base_lista
         if lista is not None and lista[0] is pedido:
             return lista[1]
-        base, _faltan = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=False)
+        try:
+            base, _faltan = teselas.componer(pedido.caja, pedido.ancho, pedido.alto, bajar=False)
+        except Exception:  # noqa: BLE001 - sin fondo el mapa se ve igual; una falla acá mataba el hilo que dibuja
+            logging.exception("No se pudo armar el mapa base")
+            return None
         return base
 
     def _armar_grilla(self, pedido: _Pedido) -> None:

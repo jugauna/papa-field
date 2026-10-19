@@ -203,3 +203,33 @@ def test_alineacion_recupera_un_corrimiento_conocido():
     # Convención del motor: banda(H·x) ≈ referencia(x). La banda se armó con base(H·x), así que
     # la corrección medida es la inversa.
     assert resultado[1][0, 2] == pytest.approx(12, abs=0.5) and resultado[1][1, 2] == pytest.approx(-7, abs=0.5)
+
+
+def test_el_cosido_deja_su_informe_para_el_portal(surco_simulado, fixtures, monkeypatch):
+    """Cada cosido que termina queda anotado (resumen y alertas); uno cortado lleva el final del registro."""
+    from papa_field import portal
+
+    proyecto = api.crear_proyecto("Con informe")
+    cosido.empezar(proyecto.id, _vuelo_en_deposito(fixtures), "rapido", "rgb")
+    _esperar_fin(proyecto.id)
+    assert cosido.revisar(proyecto.id)["status"] == "completed"
+    (informe,) = portal._pendientes_crudos(portal.carpeta_datos() / portal.COSIDOS)
+    assert informe["resultado"] == "ok" and informe["sensor"] == "rgb" and informe["fotos"] == 3
+    assert informe["version"] and informe["cola"] == "" and informe["resolucion_cm"] == 6.9
+
+    monkeypatch.setattr(surco, "comando", lambda trabajo: [sys.executable, "-c", "import sys; sys.exit(9)"])
+    otro = api.crear_proyecto("Cortado con informe")
+    vuelo = _vuelo_en_deposito(fixtures)
+    cosido.empezar(otro.id, vuelo, "rapido", "rgb")
+    _esperar_fin(otro.id)
+    cosido.revisar(otro.id)
+    (fallo,) = [i for i in portal._pendientes_crudos(portal.carpeta_datos() / portal.COSIDOS) if i["resultado"] == "fallo"]
+    assert "Volvé a procesar" in fallo["mensaje"]
+
+
+def test_alertas_de_un_cosido_sospechoso():
+    sano = {"fotos": 1690, "ubicadas": 1690, "etapas": [["fotos con menos de 50 puntos devueltas al GPS: 22", 17.5], ["georreferencia (1690 fotos con posición, escala 1.001)", 0.2]]}
+    assert cosido.alertas(sano) == []
+    roto = {"fotos": 1690, "ubicadas": 1200, "etapas": [["fotos con menos de 50 puntos devueltas al GPS: 400", 1], ["georreferencia (1200 fotos con posición, escala 1.380)", 0.2]]}
+    avisos = cosido.alertas(roto)
+    assert len(avisos) == 3 and "1200 de 1690" in avisos[0] and "400 de 1690" in avisos[1] and "1.380" in avisos[2]

@@ -7,11 +7,13 @@ vuelo) y la ingesta del resultado como en services/odm_worker.py.
 
 from __future__ import annotations
 
+import logging
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from papa_field import api, backend, surco
+from papa_field import api, backend, portal, surco
 
 backend.preparar()
 
@@ -158,6 +160,63 @@ def registro(project_id: str, caracteres: int = 4000) -> str:
     return ruta.read_text(encoding="utf-8", errors="replace")[-caracteres:]
 
 
+COLA_REGISTRO = 20000  # bytes del final de surco.log que viajan con un cosido fallido
+
+
+def alertas(resumen: dict) -> list[str]:
+    """Lo que en un cosido que terminó "bien" merece mirarse (un mosaico roto no lanza ninguna
+    excepción: así se ve en el portal). Sale de las etapas del resumen de Surco."""
+    fotos, ubicadas = resumen.get("fotos") or 0, resumen.get("ubicadas") or 0
+    salida = []
+    if fotos and ubicadas < 0.9 * fotos:
+        salida.append(f"Solo se ubicaron {ubicadas} de {fotos} fotos")
+    for texto, _segundos in resumen.get("etapas") or []:
+        devueltas = re.search(r"devueltas al GPS: (\d+)", texto)
+        if devueltas and fotos and int(devueltas.group(1)) > 0.05 * fotos:
+            salida.append(f"{devueltas.group(1)} de {fotos} fotos con muy pocos puntos quedaron en la posición del GPS")
+        escala = re.search(r"escala ([\d.]+)", texto)
+        if escala and not 0.9 <= float(escala.group(1)) <= 1.1:
+            salida.append(f"Escala de la georreferencia atípica ({escala.group(1)})")
+    return salida
+
+
+def _cola_del_registro(project_id: str, datos: dict) -> str:
+    """El final de surco.log, sin la carpeta de las fotos (lleva el nombre del cliente o del lote)."""
+    try:
+        with (_carpeta_surco(project_id) / surco.REGISTRO).open("rb") as archivo:
+            archivo.seek(0, 2)
+            archivo.seek(max(0, archivo.tell() - COLA_REGISTRO))
+            texto = archivo.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    if datos.get("images_dir"):
+        texto = texto.replace(datos["images_dir"], "<fotos>").replace(datos["images_dir"].replace("\\", "/"), "<fotos>")
+    return texto
+
+
+def _informar(project_id: str, datos: dict, fin: dict, resultado: str, mensaje: str = "") -> None:
+    """Deja anotado el informe del cosido para el portal. Nunca rompe el cosido."""
+    try:
+        resumen = fin.get("resumen") or {}
+        informe = {
+            "resultado": resultado,
+            "sensor": datos.get("sensor") or "",
+            "preset": datos.get("preset") or "",
+            "fotos": resumen.get("fotos") or datos.get("image_count") or 0,
+            "ubicadas": resumen.get("ubicadas") or 0,
+            "puntos": resumen.get("puntos") or 0,
+            "resolucion_cm": resumen.get("resolucion_cm") or 0,
+            "segundos": resumen.get("segundos") or 0,
+            "etapas": resumen.get("etapas") or [],
+            "alertas": alertas(resumen) if resultado == "ok" else [],
+            "mensaje": mensaje or fin.get("mensaje") or "",
+            "cola": _cola_del_registro(project_id, datos) if resultado == "fallo" else "",
+        }
+        portal.anotar_cosido(informe)
+    except Exception:  # noqa: BLE001 - el informe es un extra
+        logging.warning("No se pudo anotar el informe del cosido", exc_info=True)
+
+
 def revisar(project_id: str) -> dict:
     """Si Surco terminó, ingiere el resultado. Se puede llamar cuantas veces haga falta."""
     datos = estado(project_id)
@@ -170,14 +229,17 @@ def revisar(project_id: str) -> dict:
         return estado(project_id)
     if codigo != 0:
         _actualizar(datos["id"], status="failed", message=(fin.get("mensaje") or f"Surco terminó con error {codigo}")[:700])
+        _informar(project_id, datos, fin, "fallo", fin.get("mensaje") or f"Surco terminó con error {codigo}")
         return estado(project_id)
     _actualizar(datos["id"], status="ingesting", progress=99, message="Guardando el ortomosaico en el proyecto…")
     try:
         mensaje = _ingerir_surco(project_id, datos, fin.get("resumen") or {})
     except Exception as exc:  # noqa: BLE001 - se muestra al usuario
         _actualizar(datos["id"], status="failed", message=f"Surco armó el ortomosaico pero falló al guardarlo: {exc}"[:700])
+        _informar(project_id, datos, fin, "fallo", f"Surco armó el ortomosaico pero falló al guardarlo: {exc}")
         return estado(project_id)
     _actualizar(datos["id"], status="completed", progress=100, message=mensaje)
+    _informar(project_id, datos, fin, "ok")
     return estado(project_id)
 
 

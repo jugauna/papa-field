@@ -371,9 +371,20 @@ def archivos_vuelo(nombre: str) -> dict:
     return _llamar(api_deposito.get_flight, nombre, sesion=False)
 
 
+def _abrir_con_reintentos(ruta: Path, intentos: int = 3, espera: float = 1.5) -> UploadFile:
+    """Un disco de red (P:) se corta a veces un instante: se reintenta antes de dar el archivo por perdido."""
+    for intento in range(1, intentos + 1):
+        try:
+            return _archivo(ruta)
+        except OSError as exc:
+            if intento == intentos:
+                raise ErrorUsuario(f"No se pudo leer el archivo (¿se cortó el disco de red?): {exc.strerror or exc}") from exc
+            time.sleep(espera)
+
+
 def subir_archivo(nombre: str, ruta: Path, sobrescribir: bool = False):
-    """POST /deposito/vuelos/{name}/archivos"""
-    archivo = _archivo(ruta)
+    """POST /deposito/vuelos/{name}/archivos. Un archivo ilegible es un ErrorUsuario: la copia sigue con los demás."""
+    archivo = _abrir_con_reintentos(ruta)
     try:
         return _llamar(api_deposito.upload_file, nombre, file=archivo, overwrite=sobrescribir, _=_editor(), sesion=False)
     finally:

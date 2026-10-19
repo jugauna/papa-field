@@ -43,6 +43,9 @@ from papa_field.widgets import (
 )
 
 
+ENVIO_CADA_MS = 30 * 60 * 1000  # errores e informes de cosido, con la app abierta
+
+
 def main() -> None:
     _preparar_windows()
     _configurar_registro()
@@ -98,6 +101,7 @@ class Aplicacion:
         self.vigilar_cosidos()
         root.after(3000, self._portal_al_abrir)
         root.after(2000, self._nodo_al_abrir)
+        root.after(ENVIO_CADA_MS, self._enviar_periodico)
 
     def _nodo_al_abrir(self) -> None:
         """Si esta computadora cose para la web, que Surco esté prendido: al actualizar la app el
@@ -288,6 +292,8 @@ class Aplicacion:
         threading.Thread(target=trabajo, daemon=True).start()
 
     def _cosidos_revisados(self, terminados: list, seguir: bool) -> None:
+        if terminados:
+            self._enviar_pendientes()  # el informe del cosido llega apenas termina
         for project_id, estado in terminados:
             if self.espacio is not None and self.espacio.project.id == project_id:
                 self.espacio.cosido_terminado(estado)
@@ -580,7 +586,7 @@ class Aplicacion:
             if repetidos:
                 texto += f" {repetidos} ya estaban."
             if rechazados:
-                texto += f" {len(rechazados)} no se copiaron (tipo o tamaño)."
+                texto += f" {len(rechazados)} no se copiaron (tipo, tamaño o archivo ilegible)."
             self.ver_deposito()
             self.estado.set(texto)
             detalle = texto + ("\n\n" + "\n".join(rechazados[:12]) if rechazados else "")
@@ -639,7 +645,7 @@ class Aplicacion:
         errores = tk.BooleanVar(value=bool(self.config.get("enviar_errores", True)))
         tk.Checkbutton(
             ventana,
-            text="Avisar al portal los errores de la app (sin datos de proyectos)",
+            text="Avisar al portal los errores y el resumen de cada cosido (sin datos de proyectos)",
             variable=errores,
             bg=PANEL,
             fg=TEXTO,
@@ -797,7 +803,7 @@ class Aplicacion:
         def trabajo():
             if enviar:
                 try:
-                    portal.enviar_errores()
+                    portal.enviar_todo()
                 except portal.ErrorPortal:
                     pass
             return portal.buscar_actualizacion(commit)
@@ -808,6 +814,24 @@ class Aplicacion:
                 self.estado.set(f"Hay una versión nueva: {resultado['ultima']['version']} · Configuración")
 
         self._en_hilo(trabajo, listo, lambda _exc: None)
+
+    def _enviar_pendientes(self) -> None:
+        """Manda en segundo plano los errores y los informes de cosido anotados, si hay internet y
+        la persona no lo apagó en Configuración. Sin conexión quedan para la próxima."""
+        if not portal.vinculada() or not self.config.get("enviar_errores", True):
+            return
+
+        def trabajo():
+            try:
+                portal.enviar_todo()
+            except portal.ErrorPortal:
+                pass
+
+        threading.Thread(target=trabajo, daemon=True, name="portal-envio").start()
+
+    def _enviar_periodico(self) -> None:
+        self._enviar_pendientes()
+        self.root.after(ENVIO_CADA_MS, self._enviar_periodico)
 
     def _seccion_portal(self, padre: tk.Misc) -> None:
         marco = tk.Frame(padre, bg=PANEL)
@@ -875,7 +899,16 @@ class Aplicacion:
 
                 def buscar():
                     dibujar("Buscando…")
-                    self._en_hilo(lambda: portal.buscar_actualizacion(_origen_web()), mostrar, lambda exc: dibujar(str(exc), PELIGRO))
+
+                    def trabajo():
+                        if self.config.get("enviar_errores", True):
+                            try:
+                                portal.enviar_todo()
+                            except portal.ErrorPortal:
+                                pass  # sin conexión quedan para la próxima; buscar_actualizacion lo dirá
+                        return portal.buscar_actualizacion(_origen_web())
+
+                    self._en_hilo(trabajo, mostrar, lambda exc: dibujar(str(exc), PELIGRO))
 
                 botones = tk.Frame(marco, bg=PANEL)
                 botones.pack(fill="x")

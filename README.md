@@ -69,6 +69,8 @@ El portal ([jugauna/papa-portal](https://github.com/jugauna/papa-portal), en ser
 - En **Configuración → Actualizaciones** se ingresa una vez con el usuario del portal. Después, **Buscar actualización** baja el paquete nuevo, verifica su SHA-256, lo descomprime y el `pythonw.exe` de la versión nueva espera a que se cierre la app, reemplaza la carpeta (si algo falla, vuelve la anterior) y la abre (`papa_field.instalar`).
 - Al abrir, si hay internet, la app avisa en la barra si hay una versión nueva y manda los errores anotados.
 - Los errores inesperados (todo lo que queda en el registro con su traza, incluidos los cálculos de la web) se guardan en `errores-pendientes.jsonl` y se mandan cuando hay conexión, sin rutas del equipo ni datos de proyectos. Se puede apagar en Configuración.
+- Cada cosido que termina deja además su informe en `cosidos-pendientes.jsonl` (`cosido._informar`): resumen de etapas, fotos ubicadas, alertas automáticas (pocas fotos ubicadas, muchas devueltas al GPS, escala rara) y, si falló, el final de `surco.log` sin la carpeta de las fotos. Un mosaico roto no lanza ninguna excepción: así se ve en el portal (Administración → Cosidos).
+- Errores e informes se mandan al abrir la app, al **Buscar actualización**, cada 30 minutos con la app abierta y apenas termina un cosido (`portal.enviar_todo`). Antes solo al abrir.
 - `PAPA_FIELD_PORTAL` cambia la dirección del portal (para probar contra uno local).
 
 ## Licencia

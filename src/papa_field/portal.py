@@ -28,7 +28,9 @@ from papa_field.rutas import carpeta_datos, raiz_instalada
 PORTAL_URL = "https://papafield.jugauna.com"
 ARCHIVO = "instalacion.json"
 PENDIENTES = "errores-pendientes.jsonl"
+COSIDOS = "cosidos-pendientes.jsonl"
 MAX_PENDIENTES = 200
+MAX_COSIDOS = 50
 TIEMPO = httpx.Timeout(15.0, read=60.0)
 
 
@@ -438,6 +440,18 @@ def anotar_error(tipo: str, mensaje: str, traza: str, contexto: str = "") -> Non
         ruta.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in lineas), encoding="utf-8")
 
 
+def anotar_cosido(informe: dict) -> None:
+    """El informe de un cosido que terminó (resumen de etapas, alertas y, si falló, el final del
+    registro) queda para mandar al portal con los errores. Sin rutas, nombres de proyectos ni fotos."""
+    informe = dict(informe, version=papa_field.__version__, ocurrido=datetime.now(timezone.utc).isoformat())
+    for campo in ("mensaje", "cola"):
+        informe[campo] = _limpiar_rutas(str(informe.get(campo) or ""))[:20000]
+    ruta = carpeta_datos() / COSIDOS
+    with _CANDADO:
+        lineas = (_pendientes_crudos(ruta) + [informe])[-MAX_COSIDOS:]
+        ruta.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in lineas), encoding="utf-8")
+
+
 def _pendientes_crudos(ruta: Path) -> list[dict]:
     try:
         texto = ruta.read_text(encoding="utf-8")
@@ -458,13 +472,28 @@ def pendientes() -> list[dict]:
 
 def enviar_errores() -> int:
     """Manda los errores anotados. Si no hay conexión, quedan para la próxima."""
-    ruta = carpeta_datos() / PENDIENTES
+    return _enviar_pendientes(PENDIENTES, "/api/v1/errores", "errores", 50)
+
+
+def enviar_cosidos() -> int:
+    """Manda los informes de cosido anotados. Si no hay conexión, quedan para la próxima."""
+    return _enviar_pendientes(COSIDOS, "/api/v1/cosidos", "cosidos", 10)
+
+
+def enviar_todo() -> int:
+    """Errores e informes de cosido. Al abrir la app, al buscar una actualización y cada tanto
+    mientras está abierta (antes solo al abrir: con la app abierta días, no llegaba nada)."""
+    return enviar_errores() + enviar_cosidos()
+
+
+def _enviar_pendientes(archivo: str, ruta_api: str, clave: str, por_envio: int) -> int:
+    ruta = carpeta_datos() / archivo
     with _CANDADO:
         lote = _pendientes_crudos(ruta)
     enviados = 0
     while lote:
-        tanda, lote = lote[:50], lote[50:]
-        _pedir("POST", "/api/v1/errores", json={"errores": tanda})
+        tanda, lote = lote[:por_envio], lote[por_envio:]
+        _pedir("POST", ruta_api, json={clave: tanda})
         enviados += len(tanda)
         with _CANDADO:
             # Los anotados mientras se mandaba quedan.
