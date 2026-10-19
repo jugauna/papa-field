@@ -49,7 +49,8 @@ $zipMac = "PapaField-$version-macos.zip"
 $publicadas = (@'
 from portal.db import SessionLocal
 from portal.models import Version
-for v in SessionLocal().query(Version).all():
+db = SessionLocal()
+for v in db.query(Version).all():
     print(v.version, v.plataforma)
 '@ | ssh $Servidor "docker exec -i $Contenedor python -") -split "`n" | ForEach-Object { $_.Trim() }
 $yaWin = $publicadas -contains "$version windows"
@@ -59,7 +60,10 @@ if ($yaWin -and ($yaMac -or $SinMac)) { Write-Host "Nada que publicar: la $versi
 
 # Mac se arma en GitHub mientras Windows se arma acá.
 $corridaMac = $null
-if (-not $SinMac -and -not $yaMac) {
+# Si el .zip de Mac ya está en la carpeta (una corrida anterior que se cortó), no se arma de nuevo.
+$macEnCarpeta = Test-Path (Join-Path $Versiones $zipMac)
+if ($macEnCarpeta -and -not $yaMac) { Write-Host "   $zipMac ya está en la carpeta de versiones: no se vuelve a armar." }
+if (-not $SinMac -and -not $yaMac -and -not $macEnCarpeta) {
     Paso "Lanzando el armado de Mac en GitHub"
     Hacer "gh workflow run mac.yml" {
         gh workflow run mac.yml --ref main | Out-Null
@@ -77,7 +81,7 @@ if (-not $yaWin) {
     }
 }
 
-if ($corridaMac -or ($Simular -and -not $SinMac -and -not $yaMac)) {
+if ($corridaMac -or ($Simular -and -not $SinMac -and -not $yaMac -and -not $macEnCarpeta)) {
     Paso "Esperando el armado de Mac"
     Hacer "gh run watch + gh release download mac-$version" {
         gh run watch $corridaMac --exit-status --interval 30 | Out-Null
@@ -105,7 +109,8 @@ import base64
 from portal.db import SessionLocal
 from portal import versiones
 notas = base64.b64decode("$notas64").decode("utf-8")
-fila = versiones.publicar(SessionLocal(), "$archivo", "$version", "$plataforma", notas)
+db = SessionLocal()
+fila = versiones.publicar(db, "$archivo", "$version", "$plataforma", notas)
 print("publicada", fila.version, fila.plataforma, fila.sha256[:12])
 "@
         $local = Sha (Join-Path $Versiones $archivo)
@@ -118,6 +123,7 @@ Hacer "mostrar lo que ofrece el portal" {
     EnPortal @"
 from portal.db import SessionLocal
 from portal import versiones
-print({p: v.version for p, v in versiones.ultimas(SessionLocal()).items() if v})
+db = SessionLocal()
+print({p: v.version for p, v in versiones.ultimas(db).items() if v})
 "@
 }
