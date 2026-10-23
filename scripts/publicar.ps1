@@ -26,6 +26,13 @@ function Hacer($texto, [scriptblock]$accion) {
     if ($Simular) { Write-Host "   [simulado] $texto" -ForegroundColor DarkGray } else { & $accion }
 }
 function Sha($ruta) { (Get-FileHash -Algorithm SHA256 $ruta).Hash.ToLower() }
+# En PowerShell 5.1, con $ErrorActionPreference = "Stop", lo que un programa externo escribe en stderr
+# corta el script aunque se redirija con 2>$null: gh avisa "release not found" cuando todo está bien.
+function Silencioso([scriptblock]$accion) {
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $accion 2>$null | Out-Null } finally { $ErrorActionPreference = $antes }
+}
 
 # Lo que se manda al servidor viaja en UTF-8 y sin escapes: las notas llevan acentos y comillas.
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -90,11 +97,11 @@ if ($corridaMac -or ($Simular -and -not $SinMac -and -not $yaMac -and -not $macE
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory $tmp | Out-Null
         # Si la cuota de artefactos de GitHub está llena, el workflow deja el zip en un release borrador.
-        gh release download "mac-$version" -D $tmp 2>$null
+        Silencioso { gh release download "mac-$version" -D $tmp }
         if (-not (Test-Path (Join-Path $tmp $zipMac))) { gh run download $corridaMac -n papa-field-macos -D $tmp }
         if (-not (Test-Path (Join-Path $tmp $zipMac))) { throw "No encontré $zipMac en lo que armó GitHub." }
         Copy-Item (Join-Path $tmp $zipMac) $Versiones -Force
-        gh release delete "mac-$version" --yes 2>$null
+        Silencioso { gh release delete "mac-$version" --yes }
     }
 }
 
