@@ -292,6 +292,18 @@ def _informar(project_id: str, datos: dict, fin: dict, resultado: str, mensaje: 
         logging.warning("No se pudo anotar el informe del cosido", exc_info=True)
 
 
+def _limpiar_cosido_fallido(project_id: str) -> None:
+    """Un cosido que no terminó deja varios GB (base de puntos y mosaico sin comprimir): se borran
+    para no ocupar lugar hasta el próximo intento. Queda el registro (surco.log)."""
+    carpeta = _carpeta_surco(project_id)
+    shutil.rmtree(carpeta / "trabajo", ignore_errors=True)
+    for nombre in ("orto.tif", "dsm.tif"):
+        try:
+            (carpeta / nombre).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def revisar(project_id: str) -> dict:
     """Si Surco terminó, ingiere el resultado. Se puede llamar cuantas veces haga falta."""
     datos = estado(project_id)
@@ -300,9 +312,11 @@ def revisar(project_id: str) -> dict:
     codigo = datos["exit_code"]
     fin = datos.get("fin") or {}
     if codigo == -2:
+        _limpiar_cosido_fallido(project_id)
         _actualizar(datos["id"], status="canceled", message="Cosido cancelado")
         return estado(project_id)
     if codigo != 0:
+        _limpiar_cosido_fallido(project_id)
         _actualizar(datos["id"], status="failed", message=(fin.get("mensaje") or f"Surco terminó con error {codigo}")[:700])
         _informar(project_id, datos, fin, "fallo", fin.get("mensaje") or f"Surco terminó con error {codigo}")
         return estado(project_id)

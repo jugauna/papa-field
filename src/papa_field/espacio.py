@@ -1763,11 +1763,12 @@ class Espacio:
             revisando["turno"] += 1
             turno = revisando["turno"]
             nombre, clave = vuelos[elegido.current()]["name"], cosido.SENSORES[sensor.current()][0]
+            clave_preset = cosido.PRESETS_SURCO[preset.current()][0]
             mostrar_revision(None, turno)
 
             def trabajo():
                 try:
-                    resultado = revision.revisar(nombre, clave, self.project.id)
+                    resultado = revision.revisar(nombre, clave, self.project.id, clave_preset)
                 except Exception:  # noqa: BLE001 - la revisión es una ayuda: sin ella se puede procesar igual
                     logging.exception("No se pudo revisar el vuelo")
                     resultado = {"avisos": [], "bloqueado": False, "estimado_s": None}

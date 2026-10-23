@@ -28,8 +28,12 @@ from papa_field.surco import motor, multiespectral  # noqa: E402
 HISTORIAL = "historial-cosidos.json"
 MAX_HISTORIAL = 20
 # Lo que ocupa el cosido mientras corre (base de puntos, imágenes intermedias, ortomosaico y su COG):
-# ~20 GB para 1.690 disparos multiespectrales y bastante menos en RGB. Es una estimación con margen.
-BYTES_POR_DISPARO = {"ms": 12_000_000, "rgb": 7_000_000}
+# ~20 GB para 1.690 disparos multiespectrales. En RGB depende del preset: medido en 150 fotos de la
+# Mavic 3M, la base de puntos usa 1,65 MB por foto con "rápido" y 3,5 MB con "calidad", y el mosaico
+# sin comprimir de "calidad" es más del doble de grande. Son estimaciones con margen.
+BYTES_POR_DISPARO = {("rgb", "rapido"): 4_000_000, ("rgb", "calidad"): 8_000_000, ("ms", "rapido"): 12_000_000, ("ms", "calidad"): 12_000_000}
+# Con menos de esta parte de lo estimado no se deja procesar: el cosido se quedaría sin lugar a mitad de camino.
+BLOQUEO_SI_LIBRE_MENOR = 0.7
 SEGUNDOS_POR_DISPARO = {"ms": 1.2, "rgb": 1.2}  # lo medido en la Yoga de desarrollo, sin historial propio
 
 
@@ -76,7 +80,7 @@ def _ya_procesado(project_id: str | None, carpeta: Path, sensor: str) -> bool:
         db.close()
 
 
-def revisar(nombre_vuelo: str, sensor: str, project_id: str | None = None) -> dict:
+def revisar(nombre_vuelo: str, sensor: str, project_id: str | None = None, preset: str = "rapido") -> dict:
     """{'disparos', 'avisos': [(nivel, texto)], 'estimado_s', 'estimado_propio', 'necesario', 'libre', 'bloqueado'}"""
     backend.iniciar()
     carpeta = resolve_flight(nombre_vuelo)
@@ -101,9 +105,14 @@ def revisar(nombre_vuelo: str, sensor: str, project_id: str | None = None) -> di
         avisos.append(("info", f"Hay {len(mrk)} vuelos juntos (uno por batería): se cosen juntos, ubicando cada foto por su GPS."))
     if _ya_procesado(project_id, carpeta, sensor):
         avisos.append(("info", "Este vuelo ya se procesó en este proyecto con estas fotos: el mosaico nuevo reemplaza al anterior."))
-    necesario = disparos * BYTES_POR_DISPARO.get(sensor, 7_000_000)
+    necesario = disparos * BYTES_POR_DISPARO.get((sensor, preset), 8_000_000)
     libre = shutil.disk_usage(settings.data_dir).free
-    if disparos >= 3 and libre < necesario:
+    if disparos >= 3 and libre < necesario * BLOQUEO_SI_LIBRE_MENOR:
+        salida = "Liberá espacio en el disco o borrá del Depósito las carpetas ya procesadas"
+        if sensor == "rgb" and preset == "calidad":
+            salida += ", o elegí el preset Rápido, que usa la mitad"
+        avisos.append(("bloqueo", f"No alcanza el lugar: el cosido usa unos {necesario / 1e9:.0f} GB mientras corre y quedan {libre / 1e9:.1f} GB libres. {salida}."))
+    elif disparos >= 3 and libre < necesario:
         avisos.append(("aviso", f"Puede faltar lugar: el cosido usa unos {necesario / 1e9:.0f} GB mientras corre y quedan {libre / 1e9:.0f} GB libres."))
     segundos, propio = estimar_segundos(sensor, disparos)
     return {

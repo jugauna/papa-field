@@ -149,6 +149,48 @@ def test_surco_cortado_sin_terminar(surco_simulado, fixtures, monkeypatch):
     assert final["status"] == "failed" and "Volvé a procesar" in final["message"]
 
 
+def test_cosido_fallido_libera_el_lugar(surco_simulado, fixtures, monkeypatch):
+    """Un cosido que no terminó borra su base de puntos y el mosaico a medias: ocupan varios GB."""
+    monkeypatch.setattr(surco, "comando", lambda trabajo: [sys.executable, "-c", "import sys; sys.exit(9)"])
+    proyecto = api.crear_proyecto("Fallido")
+    cosido.empezar(proyecto.id, _vuelo_en_deposito(fixtures), "rapido", "rgb")
+    carpeta = cosido._carpeta_surco(proyecto.id)
+    (carpeta / "trabajo").mkdir(parents=True, exist_ok=True)
+    (carpeta / "trabajo" / "base.db").write_bytes(b"x" * 1000)
+    (carpeta / "orto.tif").write_bytes(b"x" * 1000)
+    _esperar_fin(proyecto.id)
+    assert cosido.revisar(proyecto.id)["status"] == "failed"
+    assert not (carpeta / "trabajo").exists() and not (carpeta / "orto.tif").exists()
+
+
+def test_disco_lleno_se_dice_en_vez_de_pedir_que_se_reintente(tmp_path):
+    """Sin lugar, Surco no puede ni escribir fin.json: la causa se lee del final de su registro."""
+    (tmp_path / surco.PROCESO).write_text(json.dumps({"pid": 99999999, "aparte": True}), encoding="utf-8")
+    (tmp_path / surco.REGISTRO).write_text(
+        "E20261022 database.cc:464] SQLite error: database or disk is full\n"
+        "OSError: [Errno 28] No space left on device: 'estado.tmp'\n",
+        encoding="utf-8",
+    )
+    fin = surco.consultar(tmp_path)["fin"]
+    assert fin["codigo"] == 3 and "Se llenó el disco" in fin["mensaje"] and "¿se cerró la app?" not in fin["mensaje"]
+    (tmp_path / surco.REGISTRO).write_text("todo bien hasta que se cerró\n", encoding="utf-8")
+    assert "¿se cerró la app?" in surco.consultar(tmp_path)["fin"]["mensaje"]
+
+
+def test_vigilante_corta_cuando_el_disco_se_llena(tmp_path, monkeypatch):
+    import threading
+    from collections import namedtuple
+
+    Uso = namedtuple("Uso", "total used free")
+    monkeypatch.setattr(surco.shutil, "disk_usage", lambda _r: Uso(10**12, 10**12 - 10**8, 10**8))
+    cortado = threading.Event()
+    monkeypatch.setattr(surco.os, "_exit", lambda codigo: cortado.set())
+    surco._vigilar_disco(tmp_path, cada=0.01)
+    assert cortado.wait(5)
+    fin = json.loads((tmp_path / surco.FIN).read_text(encoding="utf-8"))
+    assert fin["codigo"] == 1 and "Se llenó el disco" in fin["mensaje"]
+
+
 def test_avance_por_foto_durante_la_busqueda_de_puntos(tmp_path):
     (tmp_path / surco.ESTADO).write_text(json.dumps({"porcentaje": 2, "texto": "Buscando puntos en 811 fotos…"}), encoding="utf-8")
     (tmp_path / surco.REGISTRO).write_text(

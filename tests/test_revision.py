@@ -82,4 +82,15 @@ def test_avisa_si_ya_se_proceso_y_si_falta_lugar(surco_simulado, fixtures, monke
     Uso = namedtuple("Uso", "total used free")
     monkeypatch.setattr(revision.shutil, "disk_usage", lambda _r: Uso(10**12, 10**12 - 5_000_000, 5_000_000))
     escaso = revision.revisar(nombre, "rgb")
-    assert any(n == "aviso" and "Puede faltar lugar" in t for n, t in escaso["avisos"]) and not escaso["bloqueado"]
+    assert any(n == "bloqueo" and "No alcanza el lugar" in t for n, t in escaso["avisos"]) and escaso["bloqueado"]
+
+    # Entre el 70 % y el 100 % de lo estimado: se puede procesar, con aviso.
+    justo = int(escaso["necesario"] * 0.85)
+    monkeypatch.setattr(revision.shutil, "disk_usage", lambda _r: Uso(10**12, 10**12 - justo, justo))
+    medio = revision.revisar(nombre, "rgb")
+    assert any(n == "aviso" and "Puede faltar lugar" in t for n, t in medio["avisos"]) and not medio["bloqueado"]
+
+    # El preset Calidad necesita más lugar que el Rápido, y el aviso sugiere el Rápido.
+    calidad = revision.revisar(nombre, "rgb", None, "calidad")
+    assert calidad["necesario"] == 2 * escaso["necesario"]
+    assert any("preset Rápido" in t for _n, t in calidad["avisos"])
